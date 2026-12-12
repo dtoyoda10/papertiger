@@ -1,0 +1,68 @@
+{
+  "name": "papertiger",
+  "version": "0.1.0",
+  "description": "A fire drill for your coding agent's guardrails: replay dangerous tool calls against your real Claude Code hooks and permission rules and see which ones get through.",
+  "keywords": [
+    "claude-code",
+    "ai-agents",
+    "guardrails",
+    "permissions",
+    "hooks",
+    "pretooluse",
+    "security",
+    "fire-drill",
+    "testing",
+    "cli"
+  ],
+  "license": "MIT",
+  "author": "Daichi Toyoda",
+  "homepage": "https://github.com/dtoyoda10/papertiger#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dtoyoda10/papertiger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dtoyoda10/papertiger/issues"
+  },
+  "type": "module",
+  "bin": {
+    "papertiger": "dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "fixtures/demo",
+    "MODEL.md",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "bundle": "node scripts/build.mjs",
+    "check:dist": "node scripts/check-dist.mjs",
+    "check:pack": "node scripts/check-pack.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}

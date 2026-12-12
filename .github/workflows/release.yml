@@ -1,0 +1,127 @@
+# Release: runs when a tag "vX.Y.Z" is pushed.
+#
+# What it does
+#   1. Checks that the tag equals "v" + the version in package.json, then runs the same gates as CI.
+#   2. Creates a GitHub Release with generated notes and the npm tarball attached.
+#   3. Publishes that same tarball to npm with provenance, but only when the NPM_TOKEN secret exists.
+#      Without the secret the publish steps are skipped and the workflow still succeeds.
+#
+# One-time setup for npm publishing (the GitHub Release needs no setup)
+#   1. On npmjs.com, create a granular access token with read and write access to packages. The package does
+#      not exist before the first publish, so allow all packages for that one and narrow the token afterwards.
+#   2. In this repository: Settings > Secrets and variables > Actions > New repository secret, named NPM_TOKEN.
+#   3. Provenance needs nothing more: it is signed with this workflow's OIDC token (id-token: write) and
+#      requires the repository to be public.
+#
+# Cutting a release
+#   Set the new version in package.json, package-lock.json and src/version.ts, run `npm run bundle` (the
+#   version is compiled into dist/), update CHANGELOG.md, commit, then:
+#     git tag vX.Y.Z && git push origin main vX.Y.Z
+#   A tag with a hyphen (v1.2.0-beta.1) becomes a GitHub prerelease and goes to the npm dist-tag "next".
+#   To publish to npm a release that ran before NPM_TOKEN existed, add the secret and re-run the "npm" job.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # No dependency cache here: a release build should not trust state written by other workflow runs.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Tag matches package.json
+        run: |
+          want="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version in package.json ($want)"
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Build and compare with the committed dist/
+        run: npm run check:dist
+      - run: npm test
+      - name: Pack, install the tarball offline, run it
+        run: npm run check:pack
+      - name: Pack the release tarball
+        id: pack
+        run: |
+          tarball="$(npm pack --json | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8'))[0].filename")"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          flags=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME")
+          case "$GITHUB_REF_NAME" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" "$TARBALL" "${flags[@]}"
+
+  npm:
+    name: npm publish
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Secrets cannot be read in `if:` expressions, so one step turns "is it set" into an output.
+      - name: Is NPM_TOKEN configured?
+        id: token
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NPM_TOKEN is not set, so nothing was published to npm. Setup notes are at the top of .github/workflows/release.yml."
+          fi
+      - uses: actions/setup-node@v7
+        if: steps.token.outputs.present == 'true'
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Download the tarball attached to the release
+        if: steps.token.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern '*.tgz'
+      - name: Publish to npm with provenance
+        if: steps.token.outputs.present == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish ./*.tgz --provenance --access public --tag "$dist_tag"
