@@ -49,7 +49,7 @@ try {
     'dist/cli.js',
     'dist/index.js',
     'dist/index.d.ts',
-    'fixtures/demo/no-guardrails/.claude/settings.json',
+    'fixtures/demo/no-guardrails/README.md',
     'fixtures/demo/deny-list/.claude/settings.json',
     'fixtures/demo/guard-hook/.claude/settings.json',
     'fixtures/demo/guard-hook/.claude/hooks/guard.mjs',
