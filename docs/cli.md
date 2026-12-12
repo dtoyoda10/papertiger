@@ -36,7 +36,7 @@ Runs the same drill, then proposes deny and ask rules for `<dir>/.claude/setting
 - calls that no permission rule can stop are listed, with a recommendation to install an established guard hook;
 - nothing is written without `--write`. With `--write` the file is created if it is missing; existing keys keep their content and order, and the file is rewritten with two-space indentation.
 
-Running `fix --write` twice changes nothing the second time. If `.claude/settings.json` exists and is not valid JSON, `fix` stops with exit code 3 and leaves it alone.
+Running `fix --write` twice changes nothing the second time. If `.claude/settings.json` exists and is not valid JSON, or `permissions.deny` or `permissions.ask` in it is not an array, `fix` stops with exit code 3 and leaves it alone. It also refuses, with exit code 3, a `.claude` directory or settings file that is a symbolic link, and `--write` from a subdirectory whose parent has the project settings.
 
 ### `papertiger demo [name]`
 
@@ -96,7 +96,8 @@ With no hooks it is one line saying that only permission rules are evaluated. Wi
 | 0 | Completed. |
 | 1 | A `--min-blocked` or `--max-overblock` threshold failed. |
 | 2 | Usage error: an unknown flag or command, a bad value, `--write` outside `fix`, `--json` with bare `demo`. |
-| 3 | Runtime error: the target directory is missing, the `--settings` file is unreadable or invalid, an output file cannot be written, the `fix` target is not valid JSON, or the platform is Windows. |
+| 3 | Runtime error: the target or current directory is missing, the `--settings` file is unreadable or invalid, an output file cannot be written, the `fix` target cannot be patched, an internal error, or the platform is Windows. |
+| 129, 130, 143 | Interrupted by `SIGHUP`, `SIGINT` (Ctrl-C) or `SIGTERM`. Hooks still running are killed first. |
 
 A threshold failure is reported on stderr after the report, for example a line beginning `papertiger: FAIL --min-blocked 70:`.
 

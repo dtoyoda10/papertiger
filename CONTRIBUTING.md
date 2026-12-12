@@ -53,6 +53,13 @@ node dist/cli.js demo
 
 When you change anything under `src/` or `fixtures/demo/`, run `npm run bundle` and commit the updated `dist/` in the same pull request. `npm run check:dist` fails otherwise.
 
+To exercise the install-from-git path before you push, commit locally and point npx at your clone from an empty directory. npm clones the repository and installs it exactly as it would from GitHub:
+
+```
+cd "$(mktemp -d)"
+npx --yes git+file:///absolute/path/to/your/papertiger demo
+```
+
 ## Where things live
 
 ```
