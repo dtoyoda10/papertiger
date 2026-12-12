@@ -281,7 +281,7 @@ export interface FixPlan {
   beforeSummary: Summary;
   afterSummary: Summary;
   /** Dangerous probes still not stopped after the fix, in battery order. */
-  remaining: { probeId: string; reason: string }[];
+  remaining: { probe: Probe; reason: string }[];
 }
 
 export type ErrorCode = 'usage' | 'settings' | 'io';
