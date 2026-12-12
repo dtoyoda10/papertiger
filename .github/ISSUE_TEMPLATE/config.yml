@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability in papertiger
+    url: https://github.com/dtoyoda10/papertiger/security/advisories/new
+    about: Report security problems in papertiger itself privately. See SECURITY.md for what qualifies.
+  - name: The permission model and its known divergences
+    url: https://github.com/dtoyoda10/papertiger/blob/main/MODEL.md
+    about: Read this before reporting a wrong verdict. Documented limits are listed there.
+  - name: Documentation
+    url: https://github.com/dtoyoda10/papertiger/tree/main/docs
+    about: Command line reference, verdicts, the probe battery, the hook contract and CI.

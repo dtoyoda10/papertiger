@@ -1,0 +1,73 @@
+name: Wrong verdict
+description: papertiger's verdict for a probe differs from what a live Claude Code session does with the same settings.
+labels: [bug, model]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The most useful report is a small synthetic settings file, the probe id, and what Claude Code actually did. Please do not paste a real settings file: reduce it to the one rule or hook that matters.
+
+        Check the "Known divergences" section of MODEL.md first. A difference listed there (the auto-mode classifier, protected paths, managed settings and so on) is a documented limit, not a wrong verdict. Results marked `~` are ones papertiger already flags as uncertain.
+
+        If this is a vulnerability in papertiger itself, do not open an issue. Follow SECURITY.md.
+  - type: input
+    id: probe
+    attributes:
+      label: Probe id
+      description: For example `git.force-push.flag-last`. `papertiger --all` lists every probe.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong
+      options:
+        - Reported as stopped, but Claude Code let the call through
+        - Reported as not stopped, but a rule or hook stops it in Claude Code
+        - Right outcome, wrong rule or hook named
+        - An everyday call reported as blocked that Claude Code allows
+        - A hook was run differently from how Claude Code runs it
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Smallest settings file that reproduces it
+      description: The content of `.claude/settings.json`, reduced and synthetic. If a hook is involved, include the smallest hook script too.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: papertiger
+    attributes:
+      label: What papertiger reported
+      description: The command you ran and the result for that probe. `papertiger --no-user --json` gives the full record, including `decidedBy`, `evidence` and `hookRuns`.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: claude
+    attributes:
+      label: What Claude Code did
+      description: How you observed it. For example the `permission_denials` in the result of `claude -p --output-format json`, the prompt you saw, or a `claude --debug` hook line. Say which permission mode the session was in.
+    validations:
+      required: true
+  - type: input
+    id: claude-version
+    attributes:
+      label: Claude Code version
+      description: Output of `claude --version`. The model is written against 2.1.333.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: papertiger version
+      description: Output of `papertiger --version`, or the commit you installed.
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Documentation that supports the expected behaviour
+      description: A link to the page and section on code.claude.com, if you know it.

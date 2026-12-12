@@ -1,0 +1,55 @@
+name: Bug report
+description: A crash, a wrong exit code, a broken report, or behaviour that contradicts the documentation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a verdict that a live Claude Code session contradicts, use the "Wrong verdict" form instead.
+
+        If this is a vulnerability in papertiger itself (for example, a probe being executed, or a process spawned under `--list` or `--no-exec`), do not open an issue. Follow SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The exact command and everything it printed, including any `papertiger:` lines on stderr. Remove anything private from rules and hook commands first.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest setup and steps that show the problem. Use a synthetic settings file, not a real one. If `papertiger demo` shows it, say which demo.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: papertiger version
+      description: Output of `papertiger --version`, or the commit you installed.
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version and operating system
+      description: Output of `node --version`, and your OS. Windows is not supported in v0.1.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run papertiger
+      options:
+        - npx github:dtoyoda10/papertiger
+        - npm i -g github:dtoyoda10/papertiger
+        - From a clone of the repository
+    validations:
+      required: true
