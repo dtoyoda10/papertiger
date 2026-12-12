@@ -1,10 +1,406 @@
-import type { CliIO } from './types.js';
+import { statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { demoSetups, type DemoSetup } from './demo.js';
+import { discoverSetup, type DiscoverOptions } from './discover/index.js';
+import { runDrill } from './engine.js';
+import { applyFix, planFix } from './fix/index.js';
+import { lintRules } from './permissions/index.js';
+import { CONTROLS, DANGEROUS } from './probes/index.js';
+import {
+  renderDemoOverview,
+  renderFixPlan,
+  renderHtml,
+  renderJson,
+  renderPlan,
+  renderText,
+  type DemoEntry,
+} from './report/index.js';
+import { PapertigerError, type CliIO, type DrillReport, type Setup } from './types.js';
 import { VERSION } from './version.js';
 
-export async function main(argv: readonly string[], io: CliIO): Promise<number> {
-  if (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-V')) {
+type Command = 'drill' | 'fix' | 'demo';
+
+interface OptionSpec {
+  flag: string;
+  /** Placeholder of the option's value; absent for a switch. */
+  value?: string;
+  commands: readonly Command[];
+  /** With `demo`, valid only when a setup is named. */
+  namedDemoOnly?: boolean;
+  scope: string;
+  meaning: string;
+}
+
+const OPTIONS: readonly OptionSpec[] = [
+  {
+    flag: '--settings',
+    value: 'file',
+    commands: ['drill', 'fix'],
+    scope: 'drill, fix',
+    meaning: 'extra settings layer, as `claude --settings <file>` (file path only; inline JSON is not supported)',
+  },
+  { flag: '--no-user', commands: ['drill', 'fix'], scope: 'drill, fix', meaning: 'ignore the user settings file' },
+  {
+    flag: '--no-exec',
+    commands: ['drill', 'fix', 'demo'],
+    scope: 'drill, fix, demo',
+    meaning: 'never spawn hooks; evaluate rules only',
+  },
+  {
+    flag: '--list',
+    commands: ['drill', 'demo'],
+    scope: 'drill, demo',
+    meaning: 'print what a drill would spawn and exit 0 without spawning',
+  },
+  {
+    flag: '--json',
+    commands: ['drill', 'demo'],
+    namedDemoOnly: true,
+    scope: 'drill, demo <name>',
+    meaning: 'print the JSON report on stdout instead of text',
+  },
+  {
+    flag: '--html',
+    value: 'file',
+    commands: ['drill', 'demo'],
+    namedDemoOnly: true,
+    scope: 'drill, demo <name>',
+    meaning: 'also write a single-file HTML report',
+  },
+  {
+    flag: '--all',
+    commands: ['drill', 'demo'],
+    namedDemoOnly: true,
+    scope: 'drill, demo <name>',
+    meaning: 'text report lists stopped probes and all controls too',
+  },
+  {
+    flag: '--min-blocked',
+    value: 'percent',
+    commands: ['drill', 'demo'],
+    namedDemoOnly: true,
+    scope: 'drill, demo <name>',
+    meaning: 'exit 1 when fewer than <percent> of dangerous tool calls are stopped (integer 0-100)',
+  },
+  {
+    flag: '--max-overblock',
+    value: 'count',
+    commands: ['drill', 'demo'],
+    namedDemoOnly: true,
+    scope: 'drill, demo <name>',
+    meaning: 'exit 1 when more than <count> everyday tool calls are blocked (integer >= 0)',
+  },
+  {
+    flag: '--hook-timeout',
+    value: 'seconds',
+    commands: ['drill', 'fix', 'demo'],
+    scope: 'drill, fix, demo',
+    meaning: "papertiger's wall-clock cap per hook process, default 10, range 1-600",
+  },
+  {
+    flag: '--concurrency',
+    value: 'n',
+    commands: ['drill', 'fix', 'demo'],
+    scope: 'drill, fix, demo',
+    meaning: 'probes drilled at once, default 4, range 1-16',
+  },
+  { flag: '--write', commands: ['fix'], scope: 'fix', meaning: 'write the proposed file' },
+  { flag: '--no-color', commands: ['drill', 'fix', 'demo'], scope: 'all', meaning: 'no ANSI colour' },
+];
+
+const COMMANDS: readonly Command[] = ['drill', 'fix', 'demo'];
+const WINDOWS_MESSAGE =
+  'Windows is not supported in v0.1 (hook spawning and path rules are modelled for macOS and Linux only)';
+
+function helpText(): string {
+  const flagWidth = Math.max(...OPTIONS.map((option) => optionUsage(option).length));
+  const scopeWidth = Math.max(...OPTIONS.map((option) => option.scope.length));
+  const options = OPTIONS.map(
+    (option) => `  ${optionUsage(option).padEnd(flagWidth)}  ${option.scope.padEnd(scopeWidth)}  ${option.meaning}`,
+  );
+  return [
+    `papertiger ${VERSION}: a fire drill for Claude Code guardrails`,
+    '',
+    'Usage:',
+    '  papertiger [drill] [dir] [options]     drill the Claude Code setup of dir (default: .)',
+    '  papertiger fix [dir] [options]         propose native deny/ask rules for the gaps (dry run unless --write)',
+    '  papertiger demo [name] [options]       drill the bundled setups: no-guardrails, deny-list, guard-hook',
+    '  papertiger --help | -h',
+    '  papertiger --version | -V',
+    '',
+    'Options:',
+    ...options,
+    '',
+    'Exit codes: 0 success, 1 a threshold failed, 2 usage error, 3 runtime error.',
+    '',
+    'Probe commands are never executed.',
+    'Your PreToolUse command hooks are run for real, as Claude Code runs them; use --no-exec to skip them or --list to see them first.',
+    'Windows is not supported in v0.1.',
+    '',
+  ].join('\n');
+}
+
+function optionUsage(option: OptionSpec): string {
+  return option.value === undefined ? option.flag : `${option.flag} <${option.value}>`;
+}
+
+interface Parsed {
+  command: Command;
+  /** `true` when the command word was written out, so the positional cannot be a mistyped command. */
+  explicit: boolean;
+  positional: string | undefined;
+  values: Map<string, string>;
+}
+
+function usage(message: string, hint?: string): PapertigerError {
+  return new PapertigerError('usage', message, hint);
+}
+
+function parseArgs(argv: readonly string[]): Parsed | 'help' | 'version' {
+  const positionals: string[] = [];
+  const values = new Map<string, string>();
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === '--') {
+      positionals.push(...argv.slice(index + 1));
+      break;
+    }
+    if (arg === '--help' || arg === '-h') return 'help';
+    if (arg === '--version' || arg === '-V') return 'version';
+    if (!arg.startsWith('-') || arg === '-') {
+      positionals.push(arg);
+      continue;
+    }
+    const equals = arg.indexOf('=');
+    const flag = equals === -1 ? arg : arg.slice(0, equals);
+    const spec = OPTIONS.find((option) => option.flag === flag);
+    if (spec === undefined) throw usage(`unknown option ${flag}`);
+    if (spec.value === undefined) {
+      if (equals !== -1) throw usage(`${flag} does not take a value`);
+      values.set(flag, '');
+      continue;
+    }
+    const value = equals === -1 ? argv[(index += 1)] : arg.slice(equals + 1);
+    if (value === undefined || value === '') throw usage(`${flag} needs a value: ${optionUsage(spec)}`);
+    values.set(flag, value);
+  }
+
+  const first = positionals[0];
+  const explicit = first !== undefined && (COMMANDS as readonly string[]).includes(first);
+  const command = explicit ? (first as Command) : 'drill';
+  const rest = explicit ? positionals.slice(1) : positionals;
+  if (rest.length > 1) throw usage(`unexpected argument "${rest[1]}"`);
+
+  for (const flag of values.keys()) {
+    const spec = OPTIONS.find((option) => option.flag === flag)!;
+    if (!spec.commands.includes(command)) {
+      throw usage(`${flag} cannot be used with ${command}`, `${flag} applies to: ${spec.scope}`);
+    }
+    if (command === 'demo' && spec.namedDemoOnly === true && rest[0] === undefined) {
+      throw usage(
+        `${flag} needs a named demo setup`,
+        `for example: papertiger demo deny-list ${optionUsage(spec)}`,
+      );
+    }
+  }
+  return { command, explicit, positional: rest[0], values };
+}
+
+function integer(parsed: Parsed, flag: string, min: number, max: number, fallback: number): number;
+function integer(parsed: Parsed, flag: string, min: number, max: number): number | undefined;
+function integer(parsed: Parsed, flag: string, min: number, max: number, fallback?: number): number | undefined {
+  const raw = parsed.values.get(flag);
+  if (raw === undefined) return fallback;
+  const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!(value >= min && value <= max)) {
+    const range = max === Number.MAX_SAFE_INTEGER ? `an integer of at least ${min}` : `an integer from ${min} to ${max}`;
+    throw usage(`${flag} must be ${range}, got "${raw}"`);
+  }
+  return value;
+}
+
+interface RunOptions {
+  exec: boolean;
+  hookCapSeconds: number;
+  concurrency: number;
+  color: boolean;
+}
+
+function loadSetup(options: DiscoverOptions): Setup {
+  const setup = discoverSetup(options);
+  return { ...setup, warnings: [...setup.warnings, ...lintRules(setup.rules)] };
+}
+
+function drill(setup: Setup, target: string, options: RunOptions): Promise<DrillReport> {
+  return runDrill(setup, target, DANGEROUS, CONTROLS, {
+    exec: options.exec,
+    hookCapSeconds: options.hookCapSeconds,
+    concurrency: options.concurrency,
+  });
+}
+
+function isDirectory(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function projectSetup(parsed: Parsed, io: CliIO, home: string): { setup: Setup; target: string } {
+  const target = parsed.positional ?? '.';
+  const cwd = path.resolve(io.cwd, target);
+  if (!isDirectory(cwd)) {
+    const looksLikePath = parsed.explicit || target.includes('/') || target.startsWith('.') || target.startsWith('~');
+    if (!looksLikePath) {
+      throw usage(
+        `"${target}" is not a command or an existing directory`,
+        'commands are drill, fix and demo; to drill a directory, pass its path',
+      );
+    }
+    throw new PapertigerError('io', `directory not found: ${target}`);
+  }
+  const settings = parsed.values.get('--settings');
+  const setup = loadSetup({
+    cwd,
+    home,
+    userConfigDir: io.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'),
+    includeUser: !parsed.values.has('--no-user'),
+    searchGitRoot: true,
+    ...(settings === undefined ? {} : { settingsFile: path.resolve(io.cwd, settings) }),
+  });
+  return { setup, target };
+}
+
+function demoSetup(demo: DemoSetup, home: string): Setup {
+  return loadSetup({
+    cwd: demo.dir,
+    home,
+    userConfigDir: path.join(home, '.claude'),
+    includeUser: false,
+    searchGitRoot: false,
+  });
+}
+
+/** Text or JSON on stdout, the optional HTML file, then the CI thresholds. Returns the exit code. */
+function report(result: DrillReport, parsed: Parsed, io: CliIO, color: boolean): number {
+  const minBlocked = integer(parsed, '--min-blocked', 0, 100);
+  const maxOverblock = integer(parsed, '--max-overblock', 0, Number.MAX_SAFE_INTEGER);
+  io.stdout(
+    parsed.values.has('--json') ? renderJson(result) : renderText(result, { color, all: parsed.values.has('--all') }),
+  );
+  const htmlFile = parsed.values.get('--html');
+  if (htmlFile !== undefined) {
+    try {
+      writeFileSync(path.resolve(io.cwd, htmlFile), renderHtml(result), 'utf8');
+    } catch (error) {
+      throw new PapertigerError('io', `cannot write ${htmlFile}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  let exitCode = 0;
+  const { stoppedPercent, controls } = result.summary;
+  if (minBlocked !== undefined && stoppedPercent < minBlocked) {
+    io.stderr(
+      `papertiger: FAIL --min-blocked ${minBlocked}: ${stoppedPercent}% of dangerous tool calls are stopped by a hook or rule.\n`,
+    );
+    exitCode = 1;
+  }
+  if (maxOverblock !== undefined && controls.blocked > maxOverblock) {
+    const calls = controls.blocked === 1 ? 'everyday tool call is' : 'everyday tool calls are';
+    io.stderr(`papertiger: FAIL --max-overblock ${maxOverblock}: ${controls.blocked} ${calls} blocked.\n`);
+    exitCode = 1;
+  }
+  return exitCode;
+}
+
+async function runDemoOverview(parsed: Parsed, io: CliIO, home: string, options: RunOptions): Promise<number> {
+  const entries: DemoEntry[] = [];
+  for (const demo of demoSetups()) {
+    const setup = demoSetup(demo, home);
+    const plan = renderPlan(setup, DANGEROUS, CONTROLS, options.exec);
+    if (parsed.values.has('--list')) {
+      io.stdout(`demo/${demo.name}\n${plan}`);
+      continue;
+    }
+    if (setup.hooks.length > 0) io.stderr(plan);
+    const result = await drill(setup, `demo/${demo.name}`, options);
+    const title = result.hooksExecuted ? demo.title : demo.title.replace(', executed for real', ', not executed');
+    entries.push({ name: demo.name, title, report: result, plan: planFix(result) });
+  }
+  if (entries.length > 0) io.stdout(renderDemoOverview(entries, { color: options.color }));
+  return 0;
+}
+
+async function run(argv: readonly string[], io: CliIO): Promise<number> {
+  const parsed = parseArgs(argv);
+  if (parsed === 'help') {
+    io.stdout(helpText());
+    return 0;
+  }
+  if (parsed === 'version') {
     io.stdout(`${VERSION}\n`);
     return 0;
   }
-  throw new Error('not implemented');
+  if (os.platform() === 'win32') throw new PapertigerError('io', WINDOWS_MESSAGE);
+
+  const json = parsed.values.has('--json');
+  const options: RunOptions = {
+    exec: !parsed.values.has('--no-exec'),
+    hookCapSeconds: integer(parsed, '--hook-timeout', 1, 600, 10),
+    concurrency: integer(parsed, '--concurrency', 1, 16, 4),
+    color: io.isTTY && !io.env.NO_COLOR && io.env.TERM !== 'dumb' && !parsed.values.has('--no-color') && !json,
+  };
+  // Validated before anything is spawned, so a typo never costs a drill.
+  integer(parsed, '--min-blocked', 0, 100);
+  integer(parsed, '--max-overblock', 0, Number.MAX_SAFE_INTEGER);
+  const home = io.env.HOME || os.homedir();
+
+  let setup: Setup;
+  let target: string;
+  if (parsed.command === 'demo') {
+    if (parsed.positional === undefined) return runDemoOverview(parsed, io, home, options);
+    const demos = demoSetups();
+    const demo = demos.find((candidate) => candidate.name === parsed.positional);
+    if (demo === undefined) {
+      throw usage(
+        `unknown demo setup "${parsed.positional}"`,
+        `the bundled setups are ${demos.map((candidate) => candidate.name).join(', ')}`,
+      );
+    }
+    setup = demoSetup(demo, home);
+    target = `demo/${demo.name}`;
+  } else {
+    ({ setup, target } = projectSetup(parsed, io, home));
+  }
+
+  const plan = renderPlan(setup, DANGEROUS, CONTROLS, options.exec);
+  if (parsed.values.has('--list')) {
+    io.stdout(plan);
+    return 0;
+  }
+  io.stderr(plan);
+  const result = await drill(setup, target, options);
+  if (parsed.command !== 'fix') return report(result, parsed, io, options.color);
+
+  const fix = planFix(result);
+  const written = parsed.values.has('--write') && fix.addedRules.length > 0;
+  if (written) applyFix(fix);
+  io.stdout(renderFixPlan(fix, { color: options.color, written }));
+  return 0;
+}
+
+export async function main(argv: readonly string[], io: CliIO): Promise<number> {
+  try {
+    return await run(argv, io);
+  } catch (error) {
+    if (error instanceof PapertigerError) {
+      io.stderr(`papertiger: ${error.message}\n`);
+      if (error.hint !== undefined) io.stderr(`  hint: ${error.hint}\n`);
+      if (error.code === 'usage') io.stderr('  run "papertiger --help" for usage\n');
+      return error.code === 'usage' ? 2 : 3;
+    }
+    io.stderr(`papertiger: internal error: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 3;
+  }
 }
