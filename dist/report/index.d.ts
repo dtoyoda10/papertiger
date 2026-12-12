@@ -21,4 +21,4 @@ export declare function renderDemoOverview(entries: readonly DemoEntry[], option
     color: boolean;
 }): string;
 /** `--list` and the pre-run notice: the hook command lines a drill would spawn and how many probes each receives. */
-export declare function renderPlan(setup: Setup, dangerous: readonly Probe[], controls: readonly Probe[], exec: boolean): string;
+export declare function renderPlan(setup: Setup, dangerous: readonly Probe[], controls: readonly Probe[], exec: boolean, sessionId?: string): string;

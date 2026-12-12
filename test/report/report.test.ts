@@ -208,6 +208,12 @@ describe('renderPlan', () => {
     );
   });
 
+  test('names the session id of the drill when one is given', () => {
+    expect(renderPlan(setup, dangerous, control, true, 'papertiger-drill-3f9a1c2e')).toContain(
+      'Hooks see session_id "papertiger-drill-3f9a1c2e" and PAPERTIGER_DRILL=1.',
+    );
+  });
+
   test('says so when there is nothing to run', () => {
     expect(renderPlan({ ...setup, hooks: [] }, dangerous, control, true)).toBe(
       'papertiger: no PreToolUse command hooks found; evaluating permission rules only (4 probes).\n',

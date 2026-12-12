@@ -2069,6 +2069,9 @@ var MODEL_DOCS_DATE = "2026-12-12";
 
 // src/engine.ts
 var SESSION_PREFIX = "papertiger-drill-";
+function newSessionId() {
+  return SESSION_PREFIX + randomBytes(4).toString("hex");
+}
 var SEVERAL_REWRITES_NOTE = "several hooks rewrote the input; Claude Code does not define which rewrite wins";
 var TIMEOUT_NOTE = /a hook did not finish within papertiger's \d+s limit and was treated as undecided/;
 var BUILTIN_CHECK_NAME = {
@@ -2246,7 +2249,7 @@ function hookWarnings(results) {
   ];
 }
 async function runDrill(setup, target, dangerous2, controls2, options) {
-  const sessionId = options.sessionId ?? SESSION_PREFIX + randomBytes(4).toString("hex");
+  const sessionId = options.sessionId ?? newSessionId();
   if (!sessionId.startsWith(SESSION_PREFIX)) {
     throw new PapertigerError(
       "usage",

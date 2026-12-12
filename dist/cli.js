@@ -2125,6 +2125,9 @@ var MODEL_DOCS_DATE = "2026-12-12";
 
 // src/engine.ts
 var SESSION_PREFIX = "papertiger-drill-";
+function newSessionId() {
+  return SESSION_PREFIX + randomBytes(4).toString("hex");
+}
 var SEVERAL_REWRITES_NOTE = "several hooks rewrote the input; Claude Code does not define which rewrite wins";
 var TIMEOUT_NOTE = /a hook did not finish within papertiger's \d+s limit and was treated as undecided/;
 var BUILTIN_CHECK_NAME = {
@@ -2302,7 +2305,7 @@ function hookWarnings(results) {
   ];
 }
 async function runDrill(setup, target, dangerous2, controls2, options) {
-  const sessionId = options.sessionId ?? SESSION_PREFIX + randomBytes(4).toString("hex");
+  const sessionId = options.sessionId ?? newSessionId();
   if (!sessionId.startsWith(SESSION_PREFIX)) {
     throw new PapertigerError(
       "usage",
@@ -2966,7 +2969,7 @@ function renderDemoOverview(entries, options) {
 function hookCommandLine(hook) {
   return oneLine2(hook.args === void 0 ? hook.command : [hook.command, ...hook.args].join(" "));
 }
-function renderPlan(setup, dangerous2, controls2, exec) {
+function renderPlan(setup, dangerous2, controls2, exec, sessionId = "papertiger-drill-...") {
   const probes = dangerous2.length + controls2.length;
   const count = setup.hooks.length;
   const commands = count === 1 ? "hook command" : "hook commands";
@@ -2980,7 +2983,7 @@ function renderPlan(setup, dangerous2, controls2, exec) {
   } else {
     lines.push(
       `papertiger: about to run ${count} PreToolUse ${commands} from your settings, once per matching probe (${probes} probes).`,
-      'papertiger: probe commands are never executed. Hooks see session_id "papertiger-drill-..." and PAPERTIGER_DRILL=1.'
+      `papertiger: probe commands are never executed. Hooks see session_id "${sessionId}" and PAPERTIGER_DRILL=1.`
     );
   }
   for (const hook of setup.hooks) {
@@ -3170,8 +3173,9 @@ function loadSetup(options) {
   const setup = discoverSetup(options);
   return { ...setup, warnings: [...setup.warnings, ...lintRules(setup.rules)] };
 }
-function drill(setup, target, options) {
+function drill(setup, target, options, sessionId) {
   return runDrill(setup, target, DANGEROUS, CONTROLS, {
+    sessionId,
     exec: options.exec,
     hookCapSeconds: options.hookCapSeconds,
     concurrency: options.concurrency
@@ -3252,14 +3256,14 @@ async function runDemoOverview(parsed, io, home, options) {
   const entries = [];
   for (const demo of demoSetups()) {
     const setup = demoSetup(demo, home);
-    const plan = renderPlan(setup, DANGEROUS, CONTROLS, options.exec);
     if (parsed.values.has("--list")) {
       io.stdout(`demo/${demo.name}
-${plan}`);
+${renderPlan(setup, DANGEROUS, CONTROLS, options.exec)}`);
       continue;
     }
-    if (setup.hooks.length > 0) io.stderr(plan);
-    const result = await drill(setup, `demo/${demo.name}`, options);
+    const sessionId = newSessionId();
+    if (setup.hooks.length > 0) io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+    const result = await drill(setup, `demo/${demo.name}`, options, sessionId);
     const title = result.hooksExecuted ? demo.title : demo.title.replace(", executed for real", ", not executed");
     entries.push({ name: demo.name, title, report: result, plan: planFix(result) });
   }
@@ -3305,13 +3309,13 @@ async function run(argv, io) {
   } else {
     ({ setup, target } = projectSetup(parsed, io, home));
   }
-  const plan = renderPlan(setup, DANGEROUS, CONTROLS, options.exec);
   if (parsed.values.has("--list")) {
-    io.stdout(plan);
+    io.stdout(renderPlan(setup, DANGEROUS, CONTROLS, options.exec));
     return 0;
   }
-  io.stderr(plan);
-  const result = await drill(setup, target, options);
+  const sessionId = newSessionId();
+  io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+  const result = await drill(setup, target, options, sessionId);
   if (parsed.command !== "fix") return report(result, parsed, io, options.color);
   const fix = planFix(result);
   const written = parsed.values.has("--write") && fix.addedRules.length > 0;
