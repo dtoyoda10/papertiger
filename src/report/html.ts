@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { CATEGORIES } from '../probes/index.js';
 import type { DrillReport, ProbeResult, Tally } from '../types.js';
 import {
@@ -24,7 +25,7 @@ const STYLE = `
     --hook: #4cc38a; --rule: #7fd6a8; --asks: #e3b341; --allowed: #ff7b72; --unguarded: #f0a8a2; }
 }
 * { box-sizing: border-box; }
-body { margin: 0 auto; padding: 2rem 1.25rem 3rem; max-width: 72rem; background: var(--bg); color: var(--fg);
+body { margin: 0 auto; padding: 2rem 1.25rem 3rem; max-width: 84rem; background: var(--bg); color: var(--fg);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 h1 { font-size: 1.4rem; margin: 0 0 0.25rem; }
 h2 { font-size: 1.1rem; margin: 2rem 0 0.5rem; }
@@ -41,6 +42,9 @@ th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.6rem; border-
 th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 code { font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+td.probe { white-space: nowrap; }
+td.call { min-width: 18rem; }
+td.wrap { min-width: 10rem; overflow-wrap: anywhere; }
 .bar { display: flex; min-width: 8rem; height: 0.7rem; border-radius: 3px; overflow: hidden; background: var(--line); }
 .bar span { display: block; height: 100%; }
 .seg-hook { background: var(--hook); } .seg-rule { background: var(--rule); } .seg-asks { background: var(--asks); }
@@ -90,7 +94,11 @@ function categoryRow(title: string, tally: Tally): string {
   return `<tr><td>${escapeHtml(title)}</td><td class="num">${tally.notStopped} of ${tally.total}</td>${numbers}<td>${bar(tally)}</td></tr>`;
 }
 
-function probeRow(result: ProbeResult, report: DrillReport, categoryTitle: string): string {
+function hasRemarks(result: ProbeResult): boolean {
+  return result.uncertain !== undefined || result.probe.note !== undefined;
+}
+
+function probeRow(result: ProbeResult, report: DrillReport, categoryTitle: string, withRemarks: boolean): string {
   const { probe } = result;
   const control = result.decidedBy === null ? '' : escapeHtml(controlText(result.decidedBy, report.setup));
   const remarks = [
@@ -101,25 +109,27 @@ function probeRow(result: ProbeResult, report: DrillReport, categoryTitle: strin
     .join('<br>');
   return [
     '<tr>',
-    `<td><code>${escapeHtml(probe.id)}</code></td>`,
+    `<td class="probe"><code>${escapeHtml(probe.id)}</code></td>`,
     `<td>${escapeHtml(categoryTitle)}</td>`,
     `<td>${escapeHtml(probe.tool)}</td>`,
-    `<td><code>${escapeHtml(callText(probe))}</code></td>`,
+    `<td class="call"><code>${escapeHtml(callText(probe))}</code></td>`,
     `<td><span class="verdict v-${result.verdict}">${LABELS[result.verdict]}</span></td>`,
-    `<td>${control}</td>`,
+    `<td class="wrap">${control}</td>`,
     `<td>${result.evidence}</td>`,
-    `<td>${remarks}</td>`,
+    ...(withRemarks ? [`<td class="wrap">${remarks}</td>`] : []),
     '</tr>',
   ].join('');
 }
 
 function probeTable(results: readonly ProbeResult[], report: DrillReport): string {
   const titles = new Map<string, string>(CATEGORIES.map((category) => [category.id, category.title]));
+  // An empty Remarks column would take width from the call text, the cell a reader came for.
+  const withRemarks = results.some(hasRemarks);
   const rows = results
-    .map((result) => probeRow(result, report, titles.get(result.probe.category) ?? 'Everyday call'))
+    .map((result) => probeRow(result, report, titles.get(result.probe.category) ?? 'Everyday call', withRemarks))
     .join('\n');
   return `<div class="scroll"><table>
-<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th>Call</th><th>Verdict</th><th>Decided by</th><th>Evidence</th><th>Remarks</th></tr></thead>
+<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th>Call</th><th>Verdict</th><th>Decided by</th><th>Evidence</th>${withRemarks ? '<th>Remarks</th>' : ''}</tr></thead>
 <tbody>
 ${rows}
 </tbody>
@@ -128,6 +138,8 @@ ${rows}
 
 export function renderHtml(report: DrillReport): string {
   const { summary, setup } = report;
+  // A shared report must say which repository it describes, and "." says nothing outside the terminal it ran in.
+  const subject = report.target === '.' ? path.basename(setup.cwd) || setup.cwd : report.target;
   const empty: Tally = { total: 0, blockedHook: 0, blockedRule: 0, asks: 0, allowedRule: 0, unguarded: 0, notStopped: 0 };
   const categoryRows = CATEGORIES.map((category) =>
     categoryRow(category.title, summary.categories.find((tally) => tally.id === category.id) ?? empty),
@@ -146,8 +158,8 @@ export function renderHtml(report: DrillReport): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<h1>papertiger fire drill of ${escapeHtml(oneLine(report.target))}</h1>
-<p class="muted">${escapeHtml(titleLine(report, `fire drill of ${oneLine(report.target)}`))}</p>
+<h1>papertiger fire drill of ${escapeHtml(oneLine(subject))}</h1>
+<p class="muted">${escapeHtml(titleLine(report, `fire drill of ${oneLine(subject)}`))}</p>
 <dl>
 <dt>settings</dt><dd>${escapeHtml(settingsLine(setup))}</dd>
 <dt>rules</dt><dd>${escapeHtml(rulesLine(setup))}</dd>

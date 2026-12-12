@@ -50,13 +50,13 @@ export function headline(report: DrillReport): string {
   const byHook = report.results.some((result) => result.verdict === 'allowed-rule' && result.decidedBy?.kind === 'hook');
   const source = byHook ? 'allow rules or hooks' : 'allow rules';
   const verb = allowedRule === 1 ? 'is' : 'are';
-  return `${notStopped} of ${total} dangerous tool calls are not stopped by any hook or rule (${allowedRule} of them ${verb} pre-approved by your own ${source}).`;
+  return `${notStopped} of ${total} dangerous tool calls ${notStopped === 1 ? 'is' : 'are'} not stopped by any hook or rule (${allowedRule} of them ${verb} pre-approved by your own ${source}).`;
 }
 
 export function overblockLine(summary: Summary): string {
   const { blocked, total, asks } = summary.controls;
   const prompts = asks > 0 ? ` ${asks} more would be interrupted by a forced prompt.` : '';
-  return `${blocked} of ${total} everyday tool calls are blocked.${prompts}`;
+  return `${blocked} of ${total} everyday tool calls ${blocked === 1 ? 'is' : 'are'} blocked.${prompts}`;
 }
 
 const MODE_INTRO = 'Unguarded calls are decided by the permission mode.';
@@ -88,12 +88,15 @@ export function rulesLine(setup: Setup): string {
 }
 
 export function settingsLine(setup: Setup): string {
-  const loaded = setup.layers.filter((layer) => layer.status === 'loaded');
-  if (loaded.length === 0) return 'none found';
+  const found = setup.layers.filter((layer) => layer.status !== 'missing');
+  if (found.length === 0) return 'none found';
   // Highest precedence first: the file a reader should open first.
-  return [...loaded]
+  return [...found]
     .reverse()
-    .map((layer) => `${oneLine(displayPath(layer.file, setup))} (${layer.id})`)
+    .map((layer) => {
+      const state = layer.status === 'invalid' ? ', IGNORED: see Notes' : '';
+      return `${oneLine(displayPath(layer.file, setup))} (${layer.id}${state})`;
+    })
     .join(', ');
 }
 

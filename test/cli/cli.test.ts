@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -16,7 +16,11 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(...argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function run(...argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return runIn(dir, ...argv);
+}
+
+async function runIn(cwd: string, ...argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = '';
   let stderr = '';
   const code = await main(argv, {
@@ -27,7 +31,7 @@ async function run(...argv: string[]): Promise<{ code: number; stdout: string; s
       stderr += text;
     },
     env: { HOME: dir },
-    cwd: dir,
+    cwd,
     isTTY: false,
   });
   return { code, stdout, stderr };
@@ -131,4 +135,56 @@ test('demoSetups names the three bundled setups in drill order under fixtures/de
   expect(setups.map((setup) => setup.name)).toEqual(['no-guardrails', 'deny-list', 'guard-hook']);
   const root = path.resolve(import.meta.dirname, '../../fixtures/demo');
   expect(setups.map((setup) => setup.dir)).toEqual(setups.map((setup) => path.join(root, setup.name)));
+});
+
+describe('a drill from a subdirectory of a repository with root settings', () => {
+  let nested: string;
+
+  beforeEach(() => {
+    const repo = path.join(dir, 'repo');
+    nested = path.join(repo, 'packages', 'api');
+    mkdirSync(path.join(repo, '.git'), { recursive: true });
+    mkdirSync(path.join(repo, '.claude'));
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(path.join(repo, '.claude', 'settings.json'), '{"permissions":{"deny":["Bash(dd *)"]}}');
+  });
+
+  test('says on stderr and under Notes that the root settings exist and are not read', async () => {
+    const { code, stdout, stderr } = await runIn(nested, '--no-user');
+    expect(code).toBe(0);
+    expect(stderr).toContain(
+      'papertiger: note: ../../.claude/settings.json exists in a parent directory and is not read from here; drill that directory to test it\n  hint: run `papertiger ../..` to drill that setup\n',
+    );
+    expect(stdout).toContain('  - ../../.claude/settings.json exists in a parent directory and is not read from here');
+  });
+
+  test('fix --write refuses to create a second, nested settings file', async () => {
+    const { code, stdout, stderr } = await runIn(nested, 'fix', '--write', '--no-user');
+    expect(code).toBe(3);
+    expect(stdout).toBe('');
+    expect(stderr).toBe(
+      'papertiger: refusing to create .claude/settings.json: ../../.claude/settings.json exists in a parent directory and is not read from here; drill that directory to test it\n  hint: to add the rules to the existing file, run: papertiger fix ../.. --write\n',
+    );
+    expect(existsSync(path.join(nested, '.claude'))).toBe(false);
+  });
+});
+
+test('the demo never says its bundled hook comes from your settings', async () => {
+  const { code, stdout, stderr } = await run('demo', '--list');
+  expect(code).toBe(0);
+  expect(stderr).toBe('');
+  expect(stdout).toContain('(demo/guard-hook/.claude/settings.json)');
+  expect(stdout).toContain('about to run the bundled sample hook of demo/guard-hook (1 PreToolUse hook command, not from your settings)');
+  expect(stdout).not.toContain('hook command from your settings');
+});
+
+test('a settings file with a JSON syntax error is drilled around and named at the top of the report', async () => {
+  mkdirSync(path.join(dir, '.claude'));
+  writeFileSync(path.join(dir, '.claude', 'settings.json'), '{\n  // my rules\n  "permissions": {"deny": ["Bash(rm *)"],}\n}\n');
+  const { code, stdout, stderr } = await run('--no-user');
+  expect(code).toBe(0);
+  expect(stderr).toContain('papertiger: warning: .claude/settings.json (project) could not be loaded and is ignored.\n');
+  expect(stdout).toContain('  settings  .claude/settings.json (project, IGNORED: see Notes)\n');
+  expect(stdout).toContain('  - .claude/settings.json is not valid JSON and is ignored, as Claude Code does\n');
+  expect(stdout).not.toContain('none found');
 });

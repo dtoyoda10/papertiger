@@ -2,7 +2,7 @@ import { statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { demoSetups, type DemoSetup } from './demo.js';
-import { discoverSetup, type DiscoverOptions } from './discover/index.js';
+import { discoverSetup, parentProjectSettings, parentSettingsWarning, type DiscoverOptions } from './discover/index.js';
 import { newSessionId, runDrill } from './engine.js';
 import { applyFix, planFix } from './fix/index.js';
 import { lintRules } from './permissions/index.js';
@@ -15,6 +15,8 @@ import {
   renderPlan,
   renderText,
   type DemoEntry,
+  type HookState,
+  type TextOptions,
 } from './report/index.js';
 import { PapertigerError, type CliIO, type DrillReport, type Setup } from './types.js';
 import { VERSION } from './version.js';
@@ -284,12 +286,29 @@ function demoSetup(demo: DemoSetup, home: string): Setup {
   });
 }
 
+/** Rules `fix` would add, for the report footer. `undefined` when fix cannot plan, which `papertiger fix` explains itself. */
+function fixRuleCount(result: DrillReport): number | undefined {
+  try {
+    return planFix(result).addedRules.length;
+  } catch (error) {
+    if (error instanceof PapertigerError) return undefined;
+    throw error;
+  }
+}
+
+function textOptions(result: DrillReport, parsed: Parsed, color: boolean, demo: string | undefined): TextOptions {
+  const base = { color, all: parsed.values.has('--all') };
+  if (demo !== undefined) return { ...base, demo };
+  const fixRules = fixRuleCount(result);
+  return fixRules === undefined ? base : { ...base, fixRules };
+}
+
 /** Text or JSON on stdout, the optional HTML file, then the CI thresholds. Returns the exit code. */
-function report(result: DrillReport, parsed: Parsed, io: CliIO, color: boolean): number {
+function report(result: DrillReport, parsed: Parsed, io: CliIO, color: boolean, demo: string | undefined): number {
   const minBlocked = integer(parsed, '--min-blocked', 0, 100);
   const maxOverblock = integer(parsed, '--max-overblock', 0, Number.MAX_SAFE_INTEGER);
   io.stdout(
-    parsed.values.has('--json') ? renderJson(result) : renderText(result, { color, all: parsed.values.has('--all') }),
+    parsed.values.has('--json') ? renderJson(result) : renderText(result, textOptions(result, parsed, color, demo)),
   );
   const htmlFile = parsed.values.get('--html');
   if (htmlFile !== undefined) {
@@ -320,11 +339,11 @@ async function runDemoOverview(parsed: Parsed, io: CliIO, home: string, options:
   for (const demo of demoSetups()) {
     const setup = demoSetup(demo, home);
     if (parsed.values.has('--list')) {
-      io.stdout(`demo/${demo.name}\n${renderPlan(setup, DANGEROUS, CONTROLS, options.exec)}`);
+      io.stdout(`demo/${demo.name}\n${renderPlan(setup, DANGEROUS, CONTROLS, options.exec, undefined, demo.name)}`);
       continue;
     }
     const sessionId = newSessionId();
-    if (setup.hooks.length > 0) io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+    if (setup.hooks.length > 0) io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId, demo.name));
     const result = await drill(setup, `demo/${demo.name}`, options, sessionId);
     const title = result.hooksExecuted ? demo.title : demo.title.replace(', executed for real', ', not executed');
     entries.push({ name: demo.name, title, report: result, plan: planFix(result) });
@@ -359,6 +378,7 @@ async function run(argv: readonly string[], io: CliIO): Promise<number> {
 
   let setup: Setup;
   let target: string;
+  let demoName: string | undefined;
   if (parsed.command === 'demo') {
     if (parsed.positional === undefined) return runDemoOverview(parsed, io, home, options);
     const demos = demoSetups();
@@ -371,24 +391,42 @@ async function run(argv: readonly string[], io: CliIO): Promise<number> {
     }
     setup = demoSetup(demo, home);
     target = `demo/${demo.name}`;
+    demoName = demo.name;
   } else {
     ({ setup, target } = projectSetup(parsed, io, home));
+    const parentFile = setup.layers.some((layer) => layer.id === 'project' && layer.status === 'missing')
+      ? parentProjectSettings(setup.cwd)
+      : null;
+    if (parentFile !== null) {
+      const warning = parentSettingsWarning(setup.cwd, parentFile);
+      const parent = path.relative(io.cwd, path.dirname(path.dirname(parentFile))) || '.';
+      // A nested settings file written here would be a stray second copy of the guardrails kept in the parent.
+      if (parsed.values.has('--write')) {
+        throw new PapertigerError(
+          'settings',
+          `refusing to create ${path.join(target, '.claude', 'settings.json')}: ${warning}`,
+          `to add the rules to the existing file, run: papertiger fix ${parent} --write`,
+        );
+      }
+      io.stderr(`papertiger: note: ${warning}\n  hint: run \`papertiger ${parent}\` to drill that setup\n`);
+    }
   }
 
   // A listing spawns nothing, so it has no session; a drill announces the id its hooks are about to see.
   if (parsed.values.has('--list')) {
-    io.stdout(renderPlan(setup, DANGEROUS, CONTROLS, options.exec));
+    io.stdout(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, undefined, demoName));
     return 0;
   }
   const sessionId = newSessionId();
-  io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+  io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId, demoName));
   const result = await drill(setup, target, options, sessionId);
-  if (parsed.command !== 'fix') return report(result, parsed, io, options.color);
+  if (parsed.command !== 'fix') return report(result, parsed, io, options.color, demoName);
 
   const fix = planFix(result);
   const written = parsed.values.has('--write') && fix.addedRules.length > 0;
   if (written) applyFix(fix);
-  io.stdout(renderFixPlan(fix, { color: options.color, written }));
+  const hooks: HookState = setup.hooks.length === 0 ? 'none' : result.hooksExecuted ? 'executed' : 'not-executed';
+  io.stdout(renderFixPlan(fix, { color: options.color, written, hooks }));
   return 0;
 }
 

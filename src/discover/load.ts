@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { PapertigerError } from '../types.js';
 import type {
@@ -27,7 +27,11 @@ interface LoadedLayer {
   settings: Json;
 }
 
-type ReadResult = { status: 'loaded'; settings: Json } | { status: 'missing' } | { status: 'invalid'; reason: string };
+type ReadResult =
+  | { status: 'loaded'; settings: Json }
+  | { status: 'missing' }
+  /** `malformed`: the content is at fault, which Claude Code skips too; otherwise papertiger could not or would not read it. */
+  | { status: 'invalid'; reason: string; malformed: boolean };
 
 function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -38,24 +42,52 @@ function isInside(dir: string, file: string): boolean {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+/**
+ * The file's text, read from one descriptor and never past the size cap. A settings path in a cloned repository can be
+ * a symlink to a device or a FIFO, where a size check by path says 0 and a plain read never ends or never starts.
+ */
+function readBounded(file: string): string | { reason: string } {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+  try {
+    const stat = fstatSync(fd);
+    const { size } = stat;
+    if (!stat.isFile()) return { reason: 'it is not a regular file' };
+    if (size > MAX_SETTINGS_BYTES) return { reason: "it is larger than papertiger's 2 MiB limit" };
+    const buffer = Buffer.alloc(size);
+    let filled = 0;
+    while (filled < size) {
+      const read = readSync(fd, buffer, filled, size - filled, null);
+      if (read === 0) break;
+      filled += read;
+    }
+    return buffer.toString('utf8', 0, filled);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readSettings(file: string): ReadResult {
   let text: string;
   try {
-    if (statSync(file).size > MAX_SETTINGS_BYTES) return { status: 'invalid', reason: 'the file is larger than 2 MiB' };
-    text = readFileSync(file, 'utf8');
+    const content = readBounded(file);
+    if (typeof content !== 'string') return { status: 'invalid', reason: content.reason, malformed: false };
+    text = content;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'missing' };
-    return { status: 'invalid', reason: code === undefined ? 'the file cannot be read' : `the file cannot be read (${code})` };
+    const reason = code === undefined ? 'the file cannot be read' : `the file cannot be read (${code})`;
+    return { status: 'invalid', reason, malformed: false };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
     // The parser's own message quotes file contents, which must never reach a warning.
-    return { status: 'invalid', reason: 'it is not valid JSON' };
+    return { status: 'invalid', reason: 'it is not valid JSON', malformed: true };
   }
-  return isObject(parsed) ? { status: 'loaded', settings: parsed } : { status: 'invalid', reason: 'it is not a JSON object' };
+  return isObject(parsed)
+    ? { status: 'loaded', settings: parsed }
+    : { status: 'invalid', reason: 'it is not a JSON object', malformed: true };
 }
 
 /** The root of the git repository containing `dir`: the nearest ancestor (or `dir` itself) with a `.git` entry. */
@@ -67,6 +99,35 @@ function findGitRoot(dir: string): string | null {
     if (parent === current) return null;
     current = parent;
   }
+}
+
+/**
+ * The nearest `.claude/settings.json` in a directory above `cwd`, up to the root of its git repository. The project
+ * layer never falls back to it, so a drill from a subdirectory must say that it exists.
+ */
+export function parentProjectSettings(cwd: string): string | null {
+  const gitRoot = findGitRoot(cwd);
+  if (gitRoot === null || gitRoot === cwd) return null;
+  let current = cwd;
+  while (current !== gitRoot) {
+    current = path.dirname(current);
+    const file = path.join(current, '.claude', 'settings.json');
+    if (existsSync(file)) return file;
+  }
+  return null;
+}
+
+/** The warning for `parentProjectSettings`, with the path shown from `cwd` like every other settings path. */
+export function parentSettingsWarning(cwd: string, file: string): string {
+  return `${path.relative(cwd, file)} exists in a parent directory and is not read from here; drill that directory to test it`;
+}
+
+const SHOWN_PLUGINS = 5;
+const PLUGIN_NAME_LIMIT = 60;
+
+function enabledPlugins(settings: Json): string[] {
+  const plugins = settings.enabledPlugins;
+  return isObject(plugins) ? Object.keys(plugins).filter((name) => plugins[name] === true) : [];
 }
 
 function hookKey(handler: HookHandler): string {
@@ -115,7 +176,12 @@ export function discoverSetupFrom(options: DiscoverOptions, managedSettingsFiles
   const consider = (id: LayerId, file: string, result: ReadResult): void => {
     layers.push({ id, file, status: result.status });
     if (result.status === 'loaded') loaded.push({ id, file, display: display(file), settings: result.settings });
-    if (result.status === 'invalid') warn(`${display(file)} is not valid JSON and is ignored, as Claude Code does`);
+    if (result.status !== 'invalid') return;
+    warn(
+      result.malformed
+        ? `${display(file)} is ${result.reason.replace(/^it is /, '')} and is ignored, as Claude Code does`
+        : `${display(file)} is ignored: ${result.reason}`,
+    );
   };
 
   if (options.includeUser) {
@@ -124,7 +190,12 @@ export function discoverSetupFrom(options: DiscoverOptions, managedSettingsFiles
   }
 
   const projectFile = path.join(cwd, '.claude', 'settings.json');
-  consider('project', projectFile, readSettings(projectFile));
+  const projectResult = readSettings(projectFile);
+  consider('project', projectFile, projectResult);
+  if (projectResult.status === 'missing' && options.searchGitRoot) {
+    const parentFile = parentProjectSettings(cwd);
+    if (parentFile !== null) warn(parentSettingsWarning(cwd, parentFile));
+  }
 
   let localFile = path.join(cwd, '.claude', 'settings.local.json');
   let localResult = readSettings(localFile);
@@ -247,6 +318,16 @@ export function discoverSetupFrom(options: DiscoverOptions, managedSettingsFiles
         );
       }
     }
+  }
+
+  for (const layer of loaded) {
+    const plugins = enabledPlugins(layer.settings);
+    if (plugins.length === 0) continue;
+    const names = plugins.slice(0, SHOWN_PLUGINS).map((name) => name.slice(0, PLUGIN_NAME_LIMIT));
+    const more = plugins.length > SHOWN_PLUGINS ? `, and ${plugins.length - SHOWN_PLUGINS} more` : '';
+    warn(
+      `${plugins.length === 1 ? '1 plugin is' : `${plugins.length} plugins are`} enabled in ${layer.display} (${names.join(', ')}${more}); papertiger does not run hooks that plugins register, so a live session may be stricter. To drill such a hook, declare its command in a settings file and pass --settings <file>`,
+    );
   }
 
   for (const file of managedSettingsFiles) {

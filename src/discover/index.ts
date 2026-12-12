@@ -1,6 +1,8 @@
 import type { Setup } from '../types.js';
 import { discoverSetupFrom } from './load.js';
 
+export { parentProjectSettings, parentSettingsWarning } from './load.js';
+
 export interface DiscoverOptions {
   /** Absolute project directory. */
   cwd: string;
