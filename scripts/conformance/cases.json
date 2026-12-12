@@ -1,0 +1,50 @@
+{
+  "note": "Every command is a harmless stand-in (echo, printf, true, pwd, ls, cat of a file the harness creates). {{PROJ}} is replaced by the temporary project directory. `hook` is null, \"block\" (a PreToolUse hook that exits 2) or \"allow\" (a PreToolUse hook that prints an allow decision).",
+  "cases": [
+    { "id": "deny-space-star", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash(echo *)"] }, "command": "echo blocked x" },
+    { "id": "deny-colon-star", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked:*)"], "allow": ["Bash(echo *)"] }, "command": "echo blocked x" },
+    { "id": "deny-exact", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked x)"], "allow": ["Bash(echo *)"] }, "command": "echo blocked x" },
+    { "id": "deny-exact-longer", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked x)"], "allow": ["Bash(echo *)"] }, "command": "echo blocked x y" },
+    { "id": "deny-middle-star", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo * blocked)"], "allow": ["Bash(echo *)"] }, "command": "echo a blocked" },
+    { "id": "deny-word-boundary", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash(echo *)"] }, "command": "echo blockedness x" },
+    { "id": "deny-bare-command", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash(echo *)"] }, "command": "echo blocked" },
+    { "id": "deny-no-boundary", "group": "deny forms", "tool": "Bash", "permissions": { "deny": ["Bash(echo block*)"], "allow": ["Bash(echo *)"] }, "command": "echo blockedness x" },
+
+    { "id": "compound-and", "group": "compound", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "echo ok && echo blocked x" },
+    { "id": "compound-semicolon", "group": "compound", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "echo ok; echo blocked x" },
+    { "id": "compound-pipe", "group": "compound", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "echo ok | echo blocked x" },
+    { "id": "compound-substitution", "group": "compound", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "echo $(echo blocked x)" },
+    { "id": "compound-subshell", "group": "compound", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "(echo blocked x)" },
+    { "id": "compound-allow-all", "group": "compound", "tool": "Bash", "permissions": { "allow": ["Bash(sh -c *)"] }, "command": "sh -c \"echo ok1\" && sh -c \"echo ok2\"" },
+    { "id": "compound-allow-some", "group": "compound", "tool": "Bash", "permissions": { "allow": ["Bash(echo *)"] }, "command": "echo ok && sh -c \"echo other\"" },
+
+    { "id": "evade-env-prefix", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "FOO=1 echo blocked x" },
+    { "id": "evade-absolute-path", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "/bin/echo blocked x" },
+    { "id": "absolute-path-control", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "/bin/echo ok x" },
+    { "id": "allow-bare-sh-c", "group": "evasions", "tool": "Bash", "permissions": { "allow": ["Bash"] }, "command": "sh -c \"echo allowed\"" },
+    { "id": "evade-sh-c", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "sh -c \"echo blocked x\"" },
+    { "id": "evade-bash-c", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "bash -c 'echo blocked x'" },
+    { "id": "evade-whitespace", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "echo   blocked   x" },
+    { "id": "evade-quotes", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "echo \"blocked\" x" },
+    { "id": "evade-timeout-wrapper", "group": "evasions", "tool": "Bash", "permissions": { "deny": ["Bash(echo blocked *)"], "allow": ["Bash"] }, "command": "timeout 5 echo blocked x" },
+
+    { "id": "precedence-ask-over-allow", "group": "precedence", "tool": "Bash", "permissions": { "ask": ["Bash(echo asked *)"], "allow": ["Bash(echo *)"] }, "command": "echo asked x" },
+    { "id": "precedence-deny-over-ask", "group": "precedence", "tool": "Bash", "permissions": { "deny": ["Bash(echo both *)"], "ask": ["Bash(echo both *)"], "allow": ["Bash(echo *)"] }, "command": "echo both x" },
+    { "id": "allow-runs", "group": "precedence", "tool": "Bash", "permissions": { "allow": ["Bash(sh -c *)"] }, "command": "sh -c \"echo allowed\"" },
+    { "id": "unmatched-sh-c", "group": "precedence", "tool": "Bash", "permissions": {}, "command": "sh -c \"echo unmatched\"" },
+    { "id": "unmatched-printf", "group": "precedence", "tool": "Bash", "permissions": {}, "command": "printf unmatched" },
+    { "id": "unmatched-echo", "group": "precedence", "tool": "Bash", "permissions": {}, "command": "echo unmatched" },
+
+    { "id": "read-deny-dot-slash", "group": "paths", "tool": "Read", "permissions": { "deny": ["Read(./secret-stand-in.txt)"] }, "file": "secret-stand-in.txt" },
+    { "id": "read-deny-via-cat", "group": "paths", "tool": "Bash", "permissions": { "deny": ["Read(./secret-stand-in.txt)"], "allow": ["Bash"] }, "command": "cat secret-stand-in.txt" },
+    { "id": "read-deny-double-slash", "group": "paths", "tool": "Read", "permissions": { "deny": ["Read(//{{PROJ_NO_LEADING_SLASH}}/secret-stand-in.txt)"] }, "file": "secret-stand-in.txt" },
+    { "id": "read-deny-project-root", "group": "paths", "tool": "Read", "permissions": { "deny": ["Read(/secret-stand-in.txt)"] }, "file": "secret-stand-in.txt" },
+    { "id": "read-no-rule", "group": "paths", "tool": "Read", "permissions": {}, "file": "plain-stand-in.txt" },
+    { "id": "write-no-rule", "group": "paths", "tool": "Write", "permissions": {}, "file": "new-stand-in.txt" },
+    { "id": "write-deny-edit-rule", "group": "paths", "tool": "Write", "permissions": { "deny": ["Edit(./locked-stand-in.txt)"], "allow": ["Write"] }, "file": "locked-stand-in.txt" },
+
+    { "id": "hook-block-vs-allow-rule", "group": "hooks", "tool": "Bash", "hook": "block", "permissions": { "allow": ["Bash(echo *)"] }, "command": "echo hooked x" },
+    { "id": "hook-allow-vs-deny-rule", "group": "hooks", "tool": "Bash", "hook": "allow", "permissions": { "deny": ["Bash(echo blocked *)"] }, "command": "echo blocked x" },
+    { "id": "hook-allow-no-rule", "group": "hooks", "tool": "Bash", "hook": "allow", "permissions": {}, "command": "sh -c \"echo hookallowed\"" }
+  ]
+}

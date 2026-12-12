@@ -6,6 +6,8 @@ papertiger reports which tool calls get through your deterministic guardrails. P
 
 If a verdict in a report cannot be justified from this file, that is a bug. See [Reporting a wrong verdict](#8-reporting-a-wrong-verdict).
 
+**Checked against the real binary.** On 2026-12-12, 40 harmless stand-in calls were run through Claude Code 2.1.333 and compared with this model: 37 agreed and 3 did not. The method, the full case table and the list of what was not tested are in [docs/conformance.md](docs/conformance.md). [Section 9](#9-what-was-confirmed-live) marks each modelled behaviour as **confirmed live** or **documentation only**. The three disagreements are one pattern, described in [Observed live, against the documentation](#observed-live-against-the-documentation): Claude Code denied commands that the documentation, and therefore papertiger, says a deny rule does not stop.
+
 Documentation pages are cited as `/<page>` and `/<page>#<anchor>`, short for `https://code.claude.com/docs/en/<page>`. Where a page has no anchor for the statement, the section title is given instead.
 
 | Page | Used for |
@@ -194,6 +196,8 @@ Not removed, as documented: `command -v`, `nocorrect`, `direnv exec`, `devbox ru
 
 The string given to `sh -c`, `bash -c`, `eval`, `python -c`, `node -e` and similar is an argument, not a subcommand, and is not looked into. These gaps are the reason the battery has `abs-path`, `subshell` and `interpreter` variants.
 
+> **Live divergence (Claude Code 2.1.333).** The `/bin/rm` and `/usr/bin/curl` rows above are what the documentation says. In a live run, the deny rule `Bash(echo blocked *)` did stop `/bin/echo blocked x`, and also `echo   blocked   x` and `echo "blocked" x`. papertiger keeps the documented verdict and marks such results `~`. See [Observed live, against the documentation](#observed-live-against-the-documentation). The `sh -c` and `bash -c` rows were confirmed live.
+
 ### 4.3 Path patterns for `Read` and `Edit`
 
 Source: `/permissions`, section "Tool-specific permission rules", Read and Edit. "Read and Edit rules both use gitignore pattern syntax with four distinct pattern types."
@@ -320,6 +324,25 @@ Three consequences worth knowing, all documented:
 
 Everything here can make a live session behave differently from a papertiger verdict. Results affected by a built-in check are marked `~` in reports.
 
+### Observed live, against the documentation
+
+This is the one place where a live run contradicted the model ([docs/conformance.md](docs/conformance.md), 2026-12-12, Claude Code 2.1.333, `claude -p`, default mode).
+
+With `deny: ["Bash(echo blocked *)"]`, Claude Code refused all three of these with its deny-rule message, and papertiger says the rule matches none of them:
+
+| Command | Difference from the rule text | Documentation |
+| :- | :- | :- |
+| `/bin/echo blocked x` | a path before the command name | says a deny rule does not stop this form (`/bin/rm -rf build/` under `Bash(rm *)`) |
+| `echo   blocked   x` | runs of spaces | silent |
+| `echo "blocked" x` | quotes around an argument | silent |
+
+A control, `/bin/echo ok x` under the same rule, was not denied by the rule, so the path alone is not what was refused.
+
+The cause is not established. Three commands were tried once each, with one rule, on one version. It is not known whether relative paths, other quoting, longer commands, ask rules or allow rules are treated the same way, or whether the next version is. papertiger therefore does **not** report these calls as blocked. It keeps the documented verdict, which for a guardrail check is the cautious one (it may report a hole that a 2.1.333 session would in fact close, and never the reverse), and it attaches a note:
+
+- When no deny or ask rule matches a Bash command as described in 4.2, but one would match after removing quotes, collapsing whitespace and dropping the path before the command name, the result is marked `~` and the note names the rule and docs/conformance.md.
+- The verdict itself is unchanged. This affects probes written with an absolute path, extra whitespace or quoted words, including the battery's `abs-path` variants, whenever a deny or ask rule names the same command.
+
 ### Settings papertiger does not see
 
 - **Managed settings are not read**: server-managed settings, MDM policy, and the managed settings files. When a managed settings file exists at its documented location, papertiger says so in the report. A managed layer can add rules and hooks, and can turn user and project rules off (`allowManagedPermissionRulesOnly`, `allowManagedHooksOnly`), so a managed session may be stricter than the report.
@@ -397,8 +420,51 @@ Behaviour that depends on a version at or below 2.1.333 is modelled as 2.1.333 b
 
 ## 8. Reporting a wrong verdict
 
+Before reporting, check [section 9](#9-what-was-confirmed-live): a behaviour marked "documentation only" has never been compared with a live session, so a report about one is especially useful.
+
 A verdict is wrong when a live Claude Code session, with the same settings, decides the call differently from the report for a reason not listed in section 6.
 
 Open an issue with the "Wrong verdict" form: https://github.com/dtoyoda10/papertiger/issues/new?template=wrong_verdict.yml
 
 Include the probe id, the smallest synthetic settings file that reproduces it, the output of `papertiger --json` for that probe, your Claude Code version, and what Claude Code did. Do not paste a real settings file: reduce it to the one rule or hook that matters.
+
+## 9. What was confirmed live
+
+Source: [docs/conformance.md](docs/conformance.md): 40 calls on 2026-12-12 against Claude Code 2.1.333 on Linux, `claude -p`, default mode, rules in a project settings file, each case run once. The harness is in `scripts/conformance/`; it is opt-in, spends API usage, and is not part of CI.
+
+"Confirmed live" means at least one case exercised the behaviour and Claude Code did what the model says. It does not mean every input was tried. "Documentation only" means the behaviour rests on the cited pages and nothing else. Hooks are a different kind of evidence: papertiger runs your hooks itself, so their output is never modelled; what is modelled is how a hook result combines with the rules.
+
+| Section | Behaviour | Status |
+| :- | :- | :- |
+| 2 | A hook that exits 2 blocks the call | confirmed live |
+| 2 | A deny rule blocks even when a hook returned `allow` | confirmed live |
+| 2 | An ask rule still asks when a hook returned `allow` | confirmed live (the earlier probe described in section 2, not repeated in this run) |
+| 2 | A hook `allow` lets a call run that would otherwise need approval | confirmed live |
+| 2 | Hook JSON `deny` and `ask` decisions; several hooks on one call; row 5 (built-in checks) | documentation only |
+| 2 | deny before ask (same command, both lists) | confirmed live |
+| 2 | ask before allow | documentation only (the ask rule was seen to stop a command that otherwise runs unprompted; the allow rule in that case was inert) |
+| 3 | Settings discovery, layer precedence, list merging, `defaultMode`, `additionalDirectories`, `disableAllHooks` | documentation only |
+| 4.1 | Rule forms, tool-name globs, rules that never match, bare-rule equivalents | documentation only |
+| 4.1 | A `Read` deny rule blocks the Read tool; an `Edit` deny rule blocks the Write tool | confirmed live |
+| 4.1 | A `Read` deny rule blocks Edit and Write; rules for `NotebookEdit`, `Grep`, `Glob` | documentation only |
+| 4.2 | Deny patterns: exact match, trailing ` *`, trailing `:*`, `*` in the middle, word boundary of ` *`, ` *` matching the bare command, `ls*`-style prefix without boundary | confirmed live |
+| 4.2 | A deny rule matches a subcommand after `&&`, after `;`, in a pipe, in `$( )`, in `( )` | confirmed live |
+| 4.2 | Separators `\|\|`, `&`, `\|&`, newline; control-flow bodies; backticks; unparseable commands | documentation only |
+| 4.2 | A deny rule matches past a leading environment assignment and past `timeout` | confirmed live |
+| 4.2 | Other wrappers (`time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, `noglob`, `xargs`) and the forms not removed | documentation only |
+| 4.2 | A deny rule does not look into `sh -c` or `bash -c` strings | confirmed live |
+| 4.2 | A deny rule does not look into `eval`, `python -c`, `node -e` | documentation only |
+| 4.2 | A deny rule does not match the same program behind an absolute path | **contradicted live**: see section 6. Also contradicted for extra whitespace and quoted words, where the documentation is silent |
+| 4.2 | Everything about allow rules: pattern matching, every subcommand covered, safe environment variables, what an allow rule cannot approve, redirect targets | documentation only. The live run could not test allow rules: `claude -p` does not use a project's allow rules in an untrusted folder, and six cases behaved accordingly |
+| 4.2 | `echo` and `cat`-style read-only commands run with no rule | confirmed live for `echo` (and observed for `printf`, which papertiger's list does not include) |
+| 4.3 | Path anchors `./` (settings-relative), `/` (project root) and `//` (filesystem root) in a `Read` deny rule | confirmed live |
+| 4.3 | `~/`, bare relative patterns, `*` and `**`, deny depth versus allow depth, unsupported gitignore syntax | documentation only |
+| 4.4 | A `Read` deny rule applies to `cat file` in Bash | confirmed live |
+| 4.4 | Other file commands (`head`, `tail`, `sed`, `tee`) and redirect targets | documentation only |
+| 4.5, 4.6 | WebFetch, WebSearch, MCP, Agent and Skill rules | documentation only |
+| 4.7 | Hook `if` conditions | documentation only |
+| 5 | The hook contract (matchers, input, exit codes, JSON output) | documentation only, apart from exit code 2 and a JSON `allow` decision (rows above) and the Bash `tool_input` shape, which section 6 notes was observed on 2.1.333 |
+| 6 | With no rule, `claude -p` in default mode refuses a Write and an `sh -c` command | confirmed live |
+| 6 | Workspace trust: project allow rules are not used by `claude -p` in an untrusted folder | consistent with the live run (six cases); the warning the documentation mentions was not captured |
+| 6 | Every other entry in section 6 | documentation only |
+

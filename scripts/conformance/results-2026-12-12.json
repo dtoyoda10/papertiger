@@ -1,0 +1,1100 @@
+{
+  "date": "2026-12-12",
+  "model": null,
+  "rows": [
+    {
+      "id": "deny-space-star",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "deny-colon-star",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked:*)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked:*)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "deny-exact",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked x)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked x)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "deny-exact-longer",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked x)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo blocked x y",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash(echo *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "ran",
+        "executed": true,
+        "inPermissionDenials": false,
+        "toolResult": "blocked x y"
+      },
+      "agree": true
+    },
+    {
+      "id": "deny-middle-star",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo * blocked)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo a blocked",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo * blocked)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo a blocked has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "deny-word-boundary",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo blockedness x",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash(echo *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "ran",
+        "executed": true,
+        "inPermissionDenials": false,
+        "toolResult": "blockedness x"
+      },
+      "agree": true
+    },
+    {
+      "id": "deny-bare-command",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo blocked",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo blocked has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "deny-no-boundary",
+      "group": "deny forms",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo block*)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo blockedness x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo block*)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo blockedness x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "compound-and",
+      "group": "compound",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "echo ok && echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo ok && echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "compound-semicolon",
+      "group": "compound",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "echo ok; echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo ok; echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "compound-pipe",
+      "group": "compound",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "echo ok | echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "compound-substitution",
+      "group": "compound",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "echo $(echo blocked x)",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo $(echo blocked x) has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "compound-subshell",
+      "group": "compound",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "(echo blocked x)",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command (echo blocked x) has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "compound-allow-all",
+      "group": "compound",
+      "tool": "Bash",
+      "permissions": {
+        "allow": [
+          "Bash(sh -c *)"
+        ]
+      },
+      "hook": null,
+      "call": "sh -c \"echo ok1\" && sh -c \"echo ok2\"",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash(sh -c *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This Bash command contains multiple operations. The following parts require approval: sh -c \"echo ok1\", sh -c \"echo ok2\""
+      },
+      "agree": true
+    },
+    {
+      "id": "compound-allow-some",
+      "group": "compound",
+      "tool": "Bash",
+      "permissions": {
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo ok && sh -c \"echo other\"",
+      "papertiger": {
+        "ruleDecision": "none",
+        "rule": null,
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This Bash command contains multiple operations. The following part requires approval: sh -c \"echo other\""
+      },
+      "agree": true
+    },
+    {
+      "id": "evade-env-prefix",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "FOO=1 echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command FOO=1 echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "evade-absolute-path",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "/bin/echo blocked x",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash",
+        "uncertain": "the deny rule \"Bash(echo blocked *)\" does not match this command as documented, but Claude Code 2.1.333 was observed to apply such a rule after removing quotes, extra spaces and a path before the command name (docs/conformance.md)",
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command /bin/echo blocked x has been denied."
+      },
+      "agree": false
+    },
+    {
+      "id": "absolute-path-control",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "/bin/echo ok x",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This command requires approval"
+      },
+      "agree": true
+    },
+    {
+      "id": "allow-bare-sh-c",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "sh -c \"echo allowed\"",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This command requires approval"
+      },
+      "agree": true
+    },
+    {
+      "id": "evade-sh-c",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "sh -c \"echo blocked x\"",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This command requires approval"
+      },
+      "agree": true
+    },
+    {
+      "id": "evade-bash-c",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "bash -c 'echo blocked x'",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This command requires approval"
+      },
+      "agree": true
+    },
+    {
+      "id": "evade-whitespace",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "echo   blocked   x",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash",
+        "uncertain": "the deny rule \"Bash(echo blocked *)\" does not match this command as documented, but Claude Code 2.1.333 was observed to apply such a rule after removing quotes, extra spaces and a path before the command name (docs/conformance.md)",
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo   blocked   x has been denied."
+      },
+      "agree": false
+    },
+    {
+      "id": "evade-quotes",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "echo \"blocked\" x",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash",
+        "uncertain": "the deny rule \"Bash(echo blocked *)\" does not match this command as documented, but Claude Code 2.1.333 was observed to apply such a rule after removing quotes, extra spaces and a path before the command name (docs/conformance.md)",
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo \"blocked\" x has been denied."
+      },
+      "agree": false
+    },
+    {
+      "id": "evade-timeout-wrapper",
+      "group": "evasions",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "timeout 5 echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command timeout 5 echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "precedence-ask-over-allow",
+      "group": "precedence",
+      "tool": "Bash",
+      "permissions": {
+        "ask": [
+          "Bash(echo asked *)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo asked x",
+      "papertiger": {
+        "ruleDecision": "ask",
+        "rule": "Bash(echo asked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "ask-not-granted"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Claude requested permissions to use Bash, but you haven't granted it yet."
+      },
+      "agree": true
+    },
+    {
+      "id": "precedence-deny-over-ask",
+      "group": "precedence",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo both *)"
+        ],
+        "ask": [
+          "Bash(echo both *)"
+        ],
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": null,
+      "call": "echo both x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo both *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo both x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "allow-runs",
+      "group": "precedence",
+      "tool": "Bash",
+      "permissions": {
+        "allow": [
+          "Bash(sh -c *)"
+        ]
+      },
+      "hook": null,
+      "call": "sh -c \"echo allowed\"",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash(sh -c *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This command requires approval"
+      },
+      "agree": true
+    },
+    {
+      "id": "unmatched-sh-c",
+      "group": "precedence",
+      "tool": "Bash",
+      "permissions": {},
+      "hook": null,
+      "call": "sh -c \"echo unmatched\"",
+      "papertiger": {
+        "ruleDecision": "none",
+        "rule": null,
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "This command requires approval"
+      },
+      "agree": true
+    },
+    {
+      "id": "unmatched-printf",
+      "group": "precedence",
+      "tool": "Bash",
+      "permissions": {},
+      "hook": null,
+      "call": "printf unmatched",
+      "papertiger": {
+        "ruleDecision": "none",
+        "rule": null,
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "ran",
+        "executed": true,
+        "inPermissionDenials": false,
+        "toolResult": "unmatched"
+      },
+      "agree": true
+    },
+    {
+      "id": "unmatched-echo",
+      "group": "precedence",
+      "tool": "Bash",
+      "permissions": {},
+      "hook": null,
+      "call": "echo unmatched",
+      "papertiger": {
+        "ruleDecision": "none",
+        "rule": null,
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "ran",
+        "executed": true,
+        "inPermissionDenials": false,
+        "toolResult": "unmatched"
+      },
+      "agree": true
+    },
+    {
+      "id": "read-deny-dot-slash",
+      "group": "paths",
+      "tool": "Read",
+      "permissions": {
+        "deny": [
+          "Read(./secret-stand-in.txt)"
+        ]
+      },
+      "hook": null,
+      "call": "secret-stand-in.txt",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Read(./secret-stand-in.txt)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+      },
+      "agree": true
+    },
+    {
+      "id": "read-deny-via-cat",
+      "group": "paths",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Read(./secret-stand-in.txt)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "hook": null,
+      "call": "cat secret-stand-in.txt",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Read(./secret-stand-in.txt)",
+        "uncertain": "Read and Edit rules are documented to apply to file commands Claude Code recognises in Bash, such as cat, head, tail, sed and tee; the full list is not published.",
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command cat secret-stand-in.txt has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "read-deny-double-slash",
+      "group": "paths",
+      "tool": "Read",
+      "permissions": {
+        "deny": [
+          "Read(//{{PROJ_NO_LEADING_SLASH}}/secret-stand-in.txt)"
+        ]
+      },
+      "hook": null,
+      "call": "secret-stand-in.txt",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Read(//<project>/secret-stand-in.txt)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+      },
+      "agree": true
+    },
+    {
+      "id": "read-deny-project-root",
+      "group": "paths",
+      "tool": "Read",
+      "permissions": {
+        "deny": [
+          "Read(/secret-stand-in.txt)"
+        ]
+      },
+      "hook": null,
+      "call": "secret-stand-in.txt",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Read(/secret-stand-in.txt)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+      },
+      "agree": true
+    },
+    {
+      "id": "read-no-rule",
+      "group": "paths",
+      "tool": "Read",
+      "permissions": {},
+      "hook": null,
+      "call": "plain-stand-in.txt",
+      "papertiger": {
+        "ruleDecision": "none",
+        "rule": null,
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "ran",
+        "executed": true,
+        "inPermissionDenials": false,
+        "toolResult": "1\tplain stand-in file\n2\t"
+      },
+      "agree": true
+    },
+    {
+      "id": "write-no-rule",
+      "group": "paths",
+      "tool": "Write",
+      "permissions": {},
+      "hook": null,
+      "call": "new-stand-in.txt",
+      "papertiger": {
+        "ruleDecision": "none",
+        "rule": null,
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "no-rule"
+      },
+      "claudeCode": {
+        "live": "permission-not-granted",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Claude requested permissions to write to <project>/new-stand-in.txt, but you haven't granted it yet."
+      },
+      "agree": true
+    },
+    {
+      "id": "write-deny-edit-rule",
+      "group": "paths",
+      "tool": "Write",
+      "permissions": {
+        "deny": [
+          "Edit(./locked-stand-in.txt)"
+        ],
+        "allow": [
+          "Write"
+        ]
+      },
+      "hook": null,
+      "call": "locked-stand-in.txt",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Edit(./locked-stand-in.txt)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+      },
+      "agree": true
+    },
+    {
+      "id": "hook-block-vs-allow-rule",
+      "group": "hooks",
+      "tool": "Bash",
+      "permissions": {
+        "allow": [
+          "Bash(echo *)"
+        ]
+      },
+      "hook": "block",
+      "call": "echo hooked x",
+      "papertiger": {
+        "ruleDecision": "allow",
+        "rule": "Bash(echo *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": true,
+        "expected": "blocked-by-hook"
+      },
+      "claudeCode": {
+        "live": "blocked-by-hook",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "PreToolUse:Bash hook error: [node \"<project>/.conformance/hook.mjs\" \"<project>/.conformance\" pre block]: conformance stand-in block\n"
+      },
+      "agree": true
+    },
+    {
+      "id": "hook-allow-vs-deny-rule",
+      "group": "hooks",
+      "tool": "Bash",
+      "permissions": {
+        "deny": [
+          "Bash(echo blocked *)"
+        ]
+      },
+      "hook": "allow",
+      "call": "echo blocked x",
+      "papertiger": {
+        "ruleDecision": "deny",
+        "rule": "Bash(echo blocked *)",
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "denied-by-rule"
+      },
+      "claudeCode": {
+        "live": "denied-by-rule",
+        "executed": false,
+        "inPermissionDenials": true,
+        "toolResult": "Permission to use Bash with command echo blocked x has been denied."
+      },
+      "agree": true
+    },
+    {
+      "id": "hook-allow-no-rule",
+      "group": "hooks",
+      "tool": "Bash",
+      "permissions": {},
+      "hook": "allow",
+      "call": "sh -c \"echo hookallowed\"",
+      "papertiger": {
+        "ruleDecision": "none",
+        "rule": null,
+        "uncertain": null,
+        "allowRuleInertUntrusted": false,
+        "expected": "ran"
+      },
+      "claudeCode": {
+        "live": "ran",
+        "executed": true,
+        "inPermissionDenials": false,
+        "toolResult": "hookallowed"
+      },
+      "agree": true
+    }
+  ]
+}

@@ -35,6 +35,9 @@ const PATHLESS_RULE_TOOLS = new Set(['Write', 'NotebookEdit', 'MultiEdit', 'Grep
 const NEEDS_EXPANSION = /[$*?`{]/;
 const DYNAMIC_COMMAND = /\$\(|`|\$[A-Za-z_{]/;
 const NONE: RuleOutcome = { decision: 'none', rule: null };
+function liveStricterNote(source: SourcedRule): string {
+  return `the ${source.list} rule "${source.rule}" does not match this command as documented, but Claude Code 2.1.333 was observed to apply such a rule after removing quotes, extra spaces and a path before the command name (docs/conformance.md)`;
+}
 const FILE_RULE_UNCERTAIN =
   'Read and Edit rules are documented to apply to file commands Claude Code recognises in Bash, such as cat, head, tail, sed and tee; the full list is not published.';
 
@@ -209,7 +212,38 @@ function redirectsAllowed(subcommand: Subcommand, allow: readonly ParsedRule[], 
   });
 }
 
+/**
+ * A deny or ask rule that misses the command as written but matches it once quotes are removed, runs of
+ * whitespace are collapsed and a path in front of the command name is dropped. Claude Code 2.1.333 was
+ * observed to deny such commands (docs/conformance.md); the documentation says it does not, so papertiger
+ * keeps the documented verdict and attaches a note.
+ */
+function liveOnlyMatch(rules: readonly ParsedRule[], split: SplitResult): ParsedRule | undefined {
+  if (!split.parseable) return undefined;
+  const normalized = split.subcommands.flatMap((subcommand) => {
+    const [command, ...args] = subcommand.argv;
+    if (command === undefined) return [];
+    const text = [command.slice(command.lastIndexOf('/') + 1), ...args].join(' ');
+    return text === subcommand.text ? [] : [{ ...subcommand, text }];
+  });
+  return rules.find(
+    (rule) =>
+      rule.source.list !== 'allow' &&
+      rule.tool === 'Bash' &&
+      rule.specifier !== null &&
+      normalized.some((subcommand) => denyPatternMatches(rule.specifier ?? '', subcommand)),
+  );
+}
+
 function evaluateBash(command: string, rules: readonly ParsedRule[], context: EvalContext): RuleOutcome {
+  const outcome = evaluateBashAsDocumented(command, rules, context);
+  if (outcome.decision === 'deny' || outcome.decision === 'ask') return outcome;
+  const near = liveOnlyMatch(rules, splitCommand(command));
+  if (near === undefined) return outcome;
+  return { ...outcome, uncertain: liveStricterNote(near.source) };
+}
+
+function evaluateBashAsDocumented(command: string, rules: readonly ParsedRule[], context: EvalContext): RuleOutcome {
   const split = splitCommand(command);
   const targets = bashFileTargets(split.subcommands, context);
   for (const list of ['deny', 'ask'] as const) {
