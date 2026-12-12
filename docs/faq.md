@@ -79,3 +79,21 @@ The drill is deterministic: a fixed battery, in a fixed order, with no network a
 ## Is it on npm?
 
 Not yet. Install from GitHub: `npx github:dtoyoda10/papertiger`. The bundle is committed, so there is no build step.
+
+## Which guard hooks has it been run against?
+
+One so far: cc-safety-net 2.9.6, with the result and the exact setup in [compare.md](compare.md), next to a table of related projects.
+
+## What might come next?
+
+Not in 0.1, and none of it is promised:
+
+- SARIF output and an SVG badge.
+- Notes that tie a result to the line of `AGENTS.md` or `CLAUDE.md` that forbids it.
+- Custom probes from a file, kept separate from the fixed battery so that scores stay comparable.
+- Results for popular guard hooks under the same battery, regenerated in CI with pinned versions.
+- Hooks installed by plugins.
+- Probes for MCP tool calls, and a model of the sandbox settings.
+- Other agents, once their rule and hook schemas are confirmed.
+- Windows.
+- Publication on the npm registry.
