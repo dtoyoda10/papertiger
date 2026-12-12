@@ -98,6 +98,13 @@ describe.skipIf(DANGEROUS.length === 0)('end to end', () => {
     expect(report.summary.controls.blocked).toBe(2);
   });
 
+  test('the pre-run notice names the session id that the hooks then receive', async () => {
+    const { stdout, stderr } = await run('demo', 'guard-hook', '--json');
+    const { sessionId } = JSON.parse(stdout) as { sessionId: string };
+    expect(sessionId).toMatch(/^papertiger-drill-[0-9a-f]{8}$/);
+    expect(stderr).toContain(`Hooks see session_id "${sessionId}" and PAPERTIGER_DRILL=1.`);
+  });
+
   test('E4: bare demo prints three headlines and three fix lines, identically on every run', async () => {
     const first = await run('demo');
     expect(first.code).toBe(0);

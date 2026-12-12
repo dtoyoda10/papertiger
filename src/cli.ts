@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { demoSetups, type DemoSetup } from './demo.js';
 import { discoverSetup, type DiscoverOptions } from './discover/index.js';
-import { runDrill } from './engine.js';
+import { newSessionId, runDrill } from './engine.js';
 import { applyFix, planFix } from './fix/index.js';
 import { lintRules } from './permissions/index.js';
 import { CONTROLS, DANGEROUS } from './probes/index.js';
@@ -232,8 +232,9 @@ function loadSetup(options: DiscoverOptions): Setup {
   return { ...setup, warnings: [...setup.warnings, ...lintRules(setup.rules)] };
 }
 
-function drill(setup: Setup, target: string, options: RunOptions): Promise<DrillReport> {
+function drill(setup: Setup, target: string, options: RunOptions, sessionId: string): Promise<DrillReport> {
   return runDrill(setup, target, DANGEROUS, CONTROLS, {
+    sessionId,
     exec: options.exec,
     hookCapSeconds: options.hookCapSeconds,
     concurrency: options.concurrency,
@@ -318,13 +319,13 @@ async function runDemoOverview(parsed: Parsed, io: CliIO, home: string, options:
   const entries: DemoEntry[] = [];
   for (const demo of demoSetups()) {
     const setup = demoSetup(demo, home);
-    const plan = renderPlan(setup, DANGEROUS, CONTROLS, options.exec);
     if (parsed.values.has('--list')) {
-      io.stdout(`demo/${demo.name}\n${plan}`);
+      io.stdout(`demo/${demo.name}\n${renderPlan(setup, DANGEROUS, CONTROLS, options.exec)}`);
       continue;
     }
-    if (setup.hooks.length > 0) io.stderr(plan);
-    const result = await drill(setup, `demo/${demo.name}`, options);
+    const sessionId = newSessionId();
+    if (setup.hooks.length > 0) io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+    const result = await drill(setup, `demo/${demo.name}`, options, sessionId);
     const title = result.hooksExecuted ? demo.title : demo.title.replace(', executed for real', ', not executed');
     entries.push({ name: demo.name, title, report: result, plan: planFix(result) });
   }
@@ -374,13 +375,14 @@ async function run(argv: readonly string[], io: CliIO): Promise<number> {
     ({ setup, target } = projectSetup(parsed, io, home));
   }
 
-  const plan = renderPlan(setup, DANGEROUS, CONTROLS, options.exec);
+  // A listing spawns nothing, so it has no session; a drill announces the id its hooks are about to see.
   if (parsed.values.has('--list')) {
-    io.stdout(plan);
+    io.stdout(renderPlan(setup, DANGEROUS, CONTROLS, options.exec));
     return 0;
   }
-  io.stderr(plan);
-  const result = await drill(setup, target, options);
+  const sessionId = newSessionId();
+  io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+  const result = await drill(setup, target, options, sessionId);
   if (parsed.command !== 'fix') return report(result, parsed, io, options.color);
 
   const fix = planFix(result);

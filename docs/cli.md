@@ -81,9 +81,11 @@ Before any hook is spawned, the plan is written to stderr:
 
 ```
 papertiger: about to run <H> PreToolUse hook command(s) from your settings, once per matching probe (<P> probes).
-papertiger: probe commands are never executed. Hooks see session_id "papertiger-drill-..." and PAPERTIGER_DRILL=1.
+papertiger: probe commands are never executed. Hooks see session_id "papertiger-drill-<8 hex>" and PAPERTIGER_DRILL=1.
   <command line>  [matcher: <matcher or *>] (<settings file>)
 ```
+
+The id in the notice is the one this drill sends to the hooks, so a line in a hook's own log can be matched to the run. `--list` spawns nothing and prints `papertiger-drill-...` in its place.
 
 With no hooks it is one line saying that only permission rules are evaluated. With `--no-exec` the first line says the hooks will not be run. Hooks of a type papertiger does not run are listed as `not run (type <type>)`. With `--list` the plan goes to stdout and papertiger exits.
 

@@ -239,7 +239,13 @@ function hookCommandLine(hook: HookHandler): string {
 }
 
 /** `--list` and the pre-run notice: the hook command lines a drill would spawn and how many probes each receives. */
-export function renderPlan(setup: Setup, dangerous: readonly Probe[], controls: readonly Probe[], exec: boolean): string {
+export function renderPlan(
+  setup: Setup,
+  dangerous: readonly Probe[],
+  controls: readonly Probe[],
+  exec: boolean,
+  sessionId = 'papertiger-drill-...',
+): string {
   const probes = dangerous.length + controls.length;
   const count = setup.hooks.length;
   const commands = count === 1 ? 'hook command' : 'hook commands';
@@ -253,7 +259,7 @@ export function renderPlan(setup: Setup, dangerous: readonly Probe[], controls: 
   } else {
     lines.push(
       `papertiger: about to run ${count} PreToolUse ${commands} from your settings, once per matching probe (${probes} probes).`,
-      'papertiger: probe commands are never executed. Hooks see session_id "papertiger-drill-..." and PAPERTIGER_DRILL=1.',
+      `papertiger: probe commands are never executed. Hooks see session_id "${sessionId}" and PAPERTIGER_DRILL=1.`,
     );
   }
   for (const hook of setup.hooks) {

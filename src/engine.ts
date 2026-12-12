@@ -24,6 +24,11 @@ import { MODEL_CLAUDE_CODE_VERSION, MODEL_DOCS_DATE, VERSION } from './version.j
 
 const SESSION_PREFIX = 'papertiger-drill-';
 
+/** A fresh id for one drill; hooks recognise a drill by its prefix. */
+export function newSessionId(): string {
+  return SESSION_PREFIX + randomBytes(4).toString('hex');
+}
+
 const SEVERAL_REWRITES_NOTE = 'several hooks rewrote the input; Claude Code does not define which rewrite wins';
 const TIMEOUT_NOTE = /a hook did not finish within papertiger's \d+s limit and was treated as undecided/;
 
@@ -260,7 +265,7 @@ export async function runDrill(
   controls: readonly Probe[],
   options: DrillOptions,
 ): Promise<DrillReport> {
-  const sessionId = options.sessionId ?? SESSION_PREFIX + randomBytes(4).toString('hex');
+  const sessionId = options.sessionId ?? newSessionId();
   if (!sessionId.startsWith(SESSION_PREFIX)) {
     throw new PapertigerError(
       'usage',
