@@ -114,7 +114,9 @@ When several hooks match, all are run, in parallel, and the strongest answer win
 
 ## Time limit
 
-Each hook process gets `--hook-timeout` seconds (default 10), or its own `timeout` from the settings if that is shorter. At the limit papertiger sends `SIGTERM` to the hook's process group and `SIGKILL` half a second later, so children do not outlive the drill. A hook stopped this way is treated as undecided, or as deny with `onFailure: "block"`, and the report notes it.
+Each hook process gets `--hook-timeout` seconds (default 10), or its own `timeout` from the settings if that is shorter. At the limit papertiger sends `SIGTERM` to the hook's process group and `SIGKILL` half a second later. A hook stopped this way is treated as undecided, or as deny with `onFailure: "block"`, and the report notes it.
+
+The decision is taken when the hook process exits; output is read for at most 200 ms after that. A process the hook leaves in the background is not waited for and is not killed, as under Claude Code. If the drill is interrupted (Ctrl-C, `SIGTERM`, `SIGHUP`), papertiger sends `SIGKILL` to the process group of every hook still running and exits with 130, 143 or 129.
 
 Claude Code's default is 600 seconds. If your hook is slow for a good reason, raise `--hook-timeout`. The `timeout` in settings is in seconds: `"timeout": 3000` is 50 minutes, and papertiger adds a note when it sees a value above 600.
 

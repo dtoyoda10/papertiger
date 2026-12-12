@@ -46,7 +46,7 @@ Yes, with the caveat that behaviour introduced after that version is not modelle
 
 ## Can it stop the calls that rules cannot?
 
-No. papertiger is not a guard hook and does not generate one. Permission rules match command text, so `/bin/rm`, `bash -c '...'` and interpreter one-liners get past them. For those, install an established guard hook such as cc-safety-net or destructive_command_guard, then drill again: papertiger will run it and show what it stops.
+No. papertiger is not a guard hook and does not generate one. Permission rules match command text, so `/bin/rm`, `bash -c '...'` and interpreter one-liners get past them. For those, install an established guard hook such as cc-safety-net or destructive_command_guard, then drill again: papertiger will run it and show what it stops. A guard hook registered for `Bash` never sees a `WebFetch`, `Read` or `Edit` call; for those, `papertiger fix` points to the rule that is the control.
 
 ## Will `papertiger fix` change my settings?
 
