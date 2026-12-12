@@ -13,8 +13,30 @@ const PLAIN_MATCHER = /^[A-Za-z0-9_\- ,|]+$/;
 const OUTPUT_CAP_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS = 600;
 const KILL_GRACE_MS = 500;
+// How long output is still read after the hook process exits while something it started keeps the pipes open.
+const EXIT_DRAIN_MS = 200;
 const REASON_MAX_CHARS = 300;
 const DECISION_RANK: readonly HookDecision[] = ['deny', 'ask', 'allow'];
+
+/** Process groups of the hooks in flight. Each hook leads its own group, so the group id is the child's pid. */
+const runningGroups = new Set<number>();
+
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // The process group has already exited.
+  }
+}
+
+/**
+ * Kills the process group of every hook still in flight. Hooks run in their own sessions, so a terminal interrupt
+ * never reaches them: the process that owns the drill must call this before it exits on a signal.
+ */
+export function killRunningHooks(): void {
+  for (const pid of runningGroups) signalGroup(pid, 'SIGKILL');
+  runningGroups.clear();
+}
 
 /** Whether a hook group's `matcher` selects a tool name. */
 export function matcherMatches(matcher: string, toolName: string): boolean {
@@ -124,13 +146,16 @@ export function runHook(handler: HookHandler, payload: HookPayload, options: Hoo
   return new Promise((resolve) => {
     let settled = false;
     let timedOut = false;
-    const timers: { limit?: NodeJS.Timeout; kill?: NodeJS.Timeout } = {};
+    let groupId: number | undefined;
+    const timers: { limit?: NodeJS.Timeout; kill?: NodeJS.Timeout; drain?: NodeJS.Timeout } = {};
 
     const finish = (exitCode: number | null, parsed: ParsedHookOutput, spawnError?: string): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timers.limit);
       clearTimeout(timers.kill);
+      clearTimeout(timers.drain);
+      if (groupId !== undefined) runningGroups.delete(groupId);
       resolve({
         command,
         exitCode,
@@ -162,25 +187,38 @@ export function runHook(handler: HookHandler, payload: HookPayload, options: Hoo
     }
 
     const { pid, stdin } = child;
+    if (pid !== undefined) {
+      groupId = pid;
+      runningGroups.add(pid);
+    }
     const stdout = capture(child.stdout);
     const stderr = capture(child.stderr);
     const killGroup = (signal: NodeJS.Signals): void => {
-      if (pid === undefined) return;
-      try {
-        process.kill(-pid, signal);
-      } catch {
-        // The process group has already exited.
-      }
+      if (pid !== undefined) signalGroup(pid, signal);
     };
     const finishTimedOut = (): void => {
       killGroup('SIGKILL');
       finish(null, { decision: handler.onFailure === 'block' ? 'deny' : 'none' });
     };
+    const finishExited = (code: number | null): void => {
+      finish(code, parseHookOutput(code, stdout(), stderr(), handler.onFailure));
+    };
 
     child.on('error', failToStart);
+    // The decision is the hook process's own exit code and output. `close` waits for every holder of the pipes, so
+    // a hook that left a notifier or logger in the background would otherwise look like one that never finished.
+    child.on('exit', (code) => {
+      if (timedOut) return;
+      clearTimeout(timers.limit);
+      timers.drain = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finishExited(code);
+      }, EXIT_DRAIN_MS);
+    });
     child.on('close', (code) => {
       if (timedOut) finishTimedOut();
-      else finish(code, parseHookOutput(code, stdout(), stderr(), handler.onFailure));
+      else finishExited(code);
     });
 
     // A hook that never reads stdin closes the pipe early; that is not a failure.

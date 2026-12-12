@@ -10,6 +10,7 @@ import type {
   Control,
   DrillOptions,
   DrillReport,
+  HookHandler,
   HookPayload,
   HookRun,
   Probe,
@@ -30,7 +31,10 @@ export function newSessionId(): string {
 }
 
 const SEVERAL_REWRITES_NOTE = 'several hooks rewrote the input; Claude Code does not define which rewrite wins';
-const TIMEOUT_NOTE = /a hook did not finish within papertiger's \d+s limit and was treated as undecided/;
+const TIMEOUT_NOTE =
+  /a hook did not finish within (?:papertiger's [\d.]+s limit|its configured [\d.]+s timeout) and was treated as undecided/g;
+// Claude Code's own limit for a command hook that sets no `timeout`.
+const DEFAULT_HOOK_TIMEOUT_SECONDS = 600;
 
 const BUILTIN_CHECK_NAME: Record<BuiltinCheck, string> = {
   'critical-path': 'critical-path removal',
@@ -46,8 +50,11 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
-function timeoutNote(capSeconds: number): string {
-  return `a hook did not finish within papertiger's ${capSeconds}s limit and was treated as undecided`;
+/** Names the limit that stopped the hook: its own `timeout` when that is the shorter one, else papertiger's cap. */
+function timeoutNote(handler: HookHandler, capSeconds: number): string {
+  const configured = handler.timeoutSeconds ?? DEFAULT_HOOK_TIMEOUT_SECONDS;
+  const limit = configured < capSeconds ? `its configured ${configured}s timeout` : `papertiger's ${capSeconds}s limit`;
+  return `a hook did not finish within ${limit} and was treated as undecided`;
 }
 
 function notRunNote(hooksMatched: number): string {
@@ -207,8 +214,11 @@ async function drillProbe(probe: Probe, setup: Setup, sessionId: string, options
       )
     : [];
 
-  const runNotes: string[] = [];
-  if (hookRuns.some((run) => run.timedOut)) runNotes.push(timeoutNote(options.hookCapSeconds));
+  // `hookRuns` is in handler order, so a run's index names the handler whose limit applied.
+  const timeoutNotes = handlers.flatMap((handler, index) =>
+    hookRuns[index]?.timedOut === true ? [timeoutNote(handler, options.hookCapSeconds)] : [],
+  );
+  const runNotes = [...new Set(timeoutNotes)];
   if (!options.exec && handlers.length > 0) runNotes.push(notRunNote(handlers.length));
   return judge(probe, setup, input, handlers.length, hookRuns, runNotes);
 }
@@ -296,7 +306,7 @@ export async function runDrill(
 /** Recomputes every verdict of a finished drill under a changed setup, reusing the recorded hook runs. Spawns nothing. */
 export function rejudge(previous: DrillReport, setup: Setup): DrillReport {
   const again = (result: ProbeResult): ProbeResult => {
-    // The report does not record the cap a timed-out hook ran under, so that caveat is carried over verbatim.
+    // The report does not record the limit a timed-out hook ran under, so those caveats are carried over verbatim.
     const runNotes = result.uncertain?.match(TIMEOUT_NOTE) ?? [];
     const notRun = !previous.hooksExecuted && result.hooksMatched > 0 ? [notRunNote(result.hooksMatched)] : [];
     return judge(result.probe, setup, materialize(result.probe, setup), result.hooksMatched, result.hookRuns, [

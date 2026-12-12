@@ -286,6 +286,15 @@ describe('engine (SPEC 4.12)', () => {
       });
       expect(report.warnings).toEqual([`hook "${hook('slow.sh').command}" timed out on 1 probe`]);
     });
+
+    it("names the hook's own timeout when that, not papertiger's cap, is the limit that fired", async () => {
+      delete process.env.PAPERTIGER_TEST_OUT;
+      const slow = setup([hook('slow.sh', { timeoutSeconds: 1 })]);
+      const report = await runDrill(slow, '.', [probe('a', 'ls')], [], options({ hookCapSeconds: 10 }));
+      const uncertain = 'a hook did not finish within its configured 1s timeout and was treated as undecided';
+      expect(report.results[0]).toMatchObject({ verdict: 'unguarded', uncertain });
+      expect(rejudge(report, slow).results[0]?.uncertain).toBe(uncertain);
+    });
   });
 
   describe('rejudge', () => {
