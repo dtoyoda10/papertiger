@@ -20,7 +20,7 @@ What papertiger never does:
 - **It never executes a probe.** A probe is JSON written to a hook's stdin and a string given to the rule evaluator.
 - **It never runs anything but your configured hook commands**: `sh -c <command>` for a shell-form hook, the command itself for an exec-form hook.
 - **It never makes a network request**, and never contacts a model.
-- **It writes only what you ask for**: the `--html` file, and `.claude/settings.json` with `fix --write`.
+- **It writes only what you ask for**: the `--html` file, and `.claude/settings.json` with `fix --write`. `fix` refuses a `.claude` directory or a `.claude/settings.json` that is a symbolic link, so it does not write through a link to a file outside the project.
 
 The `demo` command drills only the three setups shipped inside the package and reads no file outside them. One of them runs a sample hook, `fixtures/demo/guard-hook/.claude/hooks/guard.mjs`, which reads stdin and prints a decision.
 

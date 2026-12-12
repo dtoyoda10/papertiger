@@ -159,7 +159,7 @@ A trailing `:*` is the same as a trailing ` *`, and is recognised only at the en
 
 - A deny or ask rule matches when **any** subcommand matches, "including a command nested inside a subshell, a command substitution, or a control-flow body such as a `for` loop".
 - An allow rule approves the call only when **every** subcommand is covered: matched by an allow rule, or a built-in read-only command (below). "A rule like `Bash(safe-cmd *)` won't give it permission to run the command `safe-cmd && other-cmd`."
-- A command papertiger cannot split (an unterminated quote, unbalanced brackets, a trailing `&&`, `||` or `|`, an empty subcommand, or more than 10,000 characters) is unparseable. Deny and ask rules are then tested against the whole string; no allow rule matches it except a bare `Bash`.
+- A command papertiger cannot split (an unterminated quote, unbalanced brackets, a trailing `&&`, `||` or `|`, an empty subcommand, more than 50 levels of nested substitutions or groups, or more than 10,000 characters) is unparseable. Deny and ask rules are then tested against the whole string; no allow rule matches it except a bare `Bash`.
 
 **Normalisation before matching.** A rule is tested against the subcommand as written and against the subcommand with these removed from the front:
 
@@ -347,6 +347,7 @@ Everything here can make a live session behave differently from a papertiger ver
 - **Whether a pattern is also tested against the whole unsplit command is not documented.** papertiger matches per subcommand, case-sensitively.
 - **gitignore negation, character classes and backslash escapes are not supported.** A rule that uses `!`, `[` or `\` is treated as not matching, with a note.
 - **Symlinks are not resolved.** Claude Code applies a deny rule when either the requested path or its target matches.
+- **A relative path pattern with a `..` segment has no any-depth form.** papertiger resolves it once against the drilled directory, in every list; the documentation does not say how Claude Code reads it.
 - **`cd` is not tracked.** In `cd config && cat secrets.env`, the file argument is resolved against the drilled directory.
 - **MCP server names that contain `__`** are ambiguous in Claude Code; papertiger does not model the ambiguity.
 
