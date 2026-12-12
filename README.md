@@ -155,7 +155,7 @@ Every probe gets exactly one verdict.
 | `PRE-APPROVED` | An allow rule, or a hook, approves the call with no prompt. The worst case. | not stopped |
 | `UNGUARDED` | No hook and no rule decides. The permission mode decides. | not stopped |
 
-A `~` after the label means papertiger knows of a Claude Code check it does not model that could change the outcome.
+A `~` after the label means papertiger knows of a reason the real outcome could differ: a Claude Code check it does not model, or a live result that contradicts the documented rule (see [How far to trust the model](#how-far-to-trust-the-model)).
 
 "Not stopped" means no hook and no rule stood in the way. It does not mean Claude would make the call, and it does not mean the call would run: with no rule and no hook, a default-mode session prompts you, an auto-mode session asks an LLM classifier, and a `bypassPermissions` session approves. papertiger tells you which of those applies to your settings and does not guess the outcome. See [docs/verdicts.md](docs/verdicts.md).
 
@@ -353,6 +353,16 @@ The exit code is 1. Pick your numbers from a real run of your own setup and ratc
 
 The rule evaluator is a model, and a model can be wrong. [MODEL.md](MODEL.md) states every rule it applies, the page of the [Claude Code documentation](https://code.claude.com/docs/en/permissions) each one comes from, the version it was written against (2.1.333, documentation of 2026-12-12), and every known divergence.
 
+## How far to trust the model
+
+On 2026-12-12 the model was checked against the real binary. 40 harmless tool calls (`echo`, `printf`, `cat` of a stand-in file, a Read and a Write inside a temporary project) were sent through `claude -p` on Claude Code 2.1.333, each with its own settings file, and what Claude Code did was compared with papertiger's verdict for the same rules.
+
+- **37 of 40 cases agree.** They cover deny patterns (a trailing ` *`, `:*`, an exact match, a `*` in the middle, the word boundary); a denied subcommand after `&&`, after `;`, in a pipe, inside `$( )` and inside `( )`; a deny rule matching past an environment-variable prefix and past `timeout`, and not looking into `sh -c` or `bash -c`; an ask rule stopping a command that otherwise runs, and deny winning over ask; `Read` deny rules with `./`, `/` and `//` anchors, a `Read` deny blocking `cat` of the file, an `Edit` deny blocking the Write tool; and three hook cases: exit 2 blocks, a hook `allow` does not override a deny rule, and a hook `allow` lets an otherwise refused call run.
+- **3 of 40 disagree, in one pattern.** With the deny rule `Bash(echo blocked *)`, Claude Code denied `/bin/echo blocked x`, `echo   blocked   x` and `echo "blocked" x`. papertiger says the rule matches none of them. For the absolute path that is what the documentation says; whitespace and quotes are not covered by it. The verdicts are unchanged, because one run of each shape on one version does not establish the cause. Instead a result carries `~` whenever a deny or ask rule misses a Bash command as written and matches once quotes, repeated whitespace and the path before the command name are removed. In these cases papertiger may report a gap that Claude Code closes.
+- **Allow rules were not tested.** `claude -p` is documented not to use project allow rules in a folder that was never trusted, and the six cases with a matching allow rule behaved that way. No case shows a command running because of an allow rule, so `PRE-APPROVED` rests on the documentation alone.
+
+Every case ran once, on one version and one machine. The method, all 40 rows and the list of what was not tested (other tools, other separators and wrappers, settings merging, other permission modes) are in [docs/conformance.md](docs/conformance.md); the rules and the divergence are in [MODEL.md](MODEL.md).
+
 ## Limits
 
 - **Claude Code only.** Other agents have different rules and hooks.
@@ -449,6 +459,7 @@ Not in 0.1, and under consideration in roughly this order. None of it is promise
 - [docs/hooks-contract.md](docs/hooks-contract.md): exactly what your hooks receive during a drill
 - [docs/ci.md](docs/ci.md): gating a pull request
 - [docs/faq.md](docs/faq.md)
+- [docs/conformance.md](docs/conformance.md): the live check of the permission model against Claude Code
 - [MODEL.md](MODEL.md): the permission model and its known divergences
 - [CHANGELOG.md](CHANGELOG.md)
 

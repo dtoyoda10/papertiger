@@ -114,9 +114,9 @@ When several hooks match, all are run, in parallel, and the strongest answer win
 
 ## Time limit
 
-Each hook process gets `--hook-timeout` seconds (default 10), or its own `timeout` from the settings if that is shorter. At the limit papertiger sends `SIGTERM` to the hook's process group and `SIGKILL` half a second later. A hook stopped this way is treated as undecided, or as deny with `onFailure: "block"`, and the report notes it.
+Each hook process gets `--hook-timeout` seconds (default 10), or its own `timeout` from the settings if that is shorter. At the limit papertiger sends `SIGTERM` to the hook's process group and `SIGKILL` half a second later. A hook stopped this way is treated as undecided, or as deny with `onFailure: "block"`, and the report notes it. After three consecutive timeouts of the same hook, papertiger stops running it for the rest of the drill; the probes it would have matched are treated the same way and carry the caveat "a hook was not run after it timed out on 3 consecutive probes and was treated as undecided".
 
-The decision is taken when the hook process exits; output is read for at most 200 ms after that. A process the hook leaves in the background is not waited for and is not killed, as under Claude Code. If the drill is interrupted (Ctrl-C, `SIGTERM`, `SIGHUP`), papertiger sends `SIGKILL` to the process group of every hook still running and exits with 130, 143 or 129.
+The decision is taken when the hook process exits; output is read for at most 200 ms after that. A process the hook leaves in the background is not waited for and is not killed, as under Claude Code. If the drill is interrupted (Ctrl-C, `SIGTERM`, `SIGHUP`), papertiger sends `SIGTERM` to the process group of every hook still running, starts no new hook, sends `SIGKILL` to the groups still alive after 400 ms, and exits with 130, 143 or 129. A second signal sends `SIGKILL` at once.
 
 Claude Code's default is 600 seconds. If your hook is slow for a good reason, raise `--hook-timeout`. The `timeout` in settings is in seconds: `"timeout": 3000` is 50 minutes, and papertiger adds a note when it sees a value above 600.
 

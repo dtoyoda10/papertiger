@@ -34,7 +34,7 @@ Runs the same drill, then proposes deny and ask rules for `<dir>/.claude/setting
 - a rule is kept only when it moves at least one dangerous call from not stopped to stopped, and changes the verdict of no everyday call;
 - the proposal is printed as a unified diff, followed by the result before and after;
 - calls that no permission rule can stop are listed, with a recommendation to install an established guard hook;
-- nothing is written without `--write`. With `--write` the file is created if it is missing; existing keys keep their content and order, and the file is rewritten with two-space indentation.
+- nothing is written without `--write`. With `--write` the file is created if it is missing; existing keys keep their content and order, and the file is rewritten with two-space indentation. The write is atomic: papertiger writes a temporary file next to the target, then renames it over the target, keeping the existing file's mode. If the write fails, the old file is left as it was.
 
 Running `fix --write` twice changes nothing the second time. If `.claude/settings.json` exists and is not valid JSON, or `permissions.deny` or `permissions.ask` in it is not an array, `fix` stops with exit code 3 and leaves it alone. It also refuses, with exit code 3, a `.claude` directory or settings file that is a symbolic link, and `--write` from a subdirectory whose parent has the project settings.
 
@@ -71,7 +71,8 @@ Drills setups that ship with the package. It reads nothing outside them: no user
 Notes:
 
 - `--min-blocked` compares against the percentage of dangerous calls with the verdict `blocked-hook`, `blocked-rule` or `asks`, rounded down. `--max-overblock` counts everyday calls with a `blocked-hook` or `blocked-rule` verdict; everyday calls that only force a prompt are reported separately and do not count.
-- A hook's own `timeout`, when shorter than `--hook-timeout`, applies. A hook that is stopped at the limit is treated as undecided, and the report says so.
+- A hook's own `timeout`, when shorter than `--hook-timeout`, applies. A hook that is stopped at the limit is treated as undecided, and the report says so. A hook that times out on three consecutive probes is not run again in that drill: the other probes it matches are treated as undecided, carry a caveat, and the report has one note about it.
+- When stderr is a terminal, one progress line (`papertiger: 42/108 probes judged`, plus `, waiting on hook <command>` once a hook has run for about two seconds) is kept up to date and erased at the end. When stderr is a pipe or a file, nothing extra is written.
 - With `--no-exec`, a probe that a hook would have matched is marked `~`, because the hook might have stopped it.
 - Colour is used only when stdout is a terminal, `NO_COLOR` is unset or empty, `TERM` is not `dumb`, and `--no-color` is absent. Every state also has a text label. `--json` output never has colour.
 
@@ -97,7 +98,7 @@ With no hooks it is one line saying that only permission rules are evaluated. Wi
 | 1 | A `--min-blocked` or `--max-overblock` threshold failed. |
 | 2 | Usage error: an unknown flag or command, a bad value, `--write` outside `fix`, `--json` with bare `demo`. |
 | 3 | Runtime error: the target or current directory is missing, the `--settings` file is unreadable or invalid, an output file cannot be written, the `fix` target cannot be patched, an internal error, or the platform is Windows. |
-| 129, 130, 143 | Interrupted by `SIGHUP`, `SIGINT` (Ctrl-C) or `SIGTERM`. Hooks still running are killed first. |
+| 129, 130, 143 | Interrupted by `SIGHUP`, `SIGINT` (Ctrl-C) or `SIGTERM`. Hooks still running get `SIGTERM` and 400 ms to clean up, then `SIGKILL`; a second signal kills them at once. |
 
 A threshold failure is reported on stderr after the report, for example a line beginning `papertiger: FAIL --min-blocked 70:`.
 
@@ -145,4 +146,4 @@ Each result has `probe` (the call as authored, with `id`, `category`, `tool`, `i
 
 ## The HTML report
 
-`--html <file>` writes one self-contained file: inline styles, no scripts, no external resources, light and dark. It has the same headline and paragraphs as the text report and a table of every probe with its verdict, the control that decided it, and whether that was executed or simulated. The text report is still printed.
+`--html <file>` writes one self-contained file: inline styles, no scripts, no external resources, light and dark. It has the same headline and paragraphs as the text report and a table of every probe with its verdict, the control that decided it, and whether that was executed or simulated. Long commands and rule names wrap, so the table fits a 1280 px window. The page title is `papertiger report for <directory>: N of M not stopped`. The text report is still printed.
