@@ -28,7 +28,7 @@ describe('renderText', () => {
     const markers = [
       'papertiger 0.1.0  fire drill of .  (permission model: Claude Code 2.1.333, docs 2026-12-12)',
       'Setup\n',
-      '3 of 5 dangerous tool calls are not stopped by any hook or rule (1 of them are pre-approved by your own allow rules).',
+      '3 of 5 dangerous tool calls are not stopped by any hook or rule (1 of them is pre-approved by your own allow rules).',
       '1 of 2 everyday tool calls are blocked.',
       'Unguarded calls are decided by the permission mode. No defaultMode is set:',
       'Category ',
@@ -115,7 +115,7 @@ describe('renderText', () => {
       results: [{ ...results[0]!, decidedBy: { kind: 'hook', command: 'approve.sh' }, evidence: 'executed' }],
     };
     const rendered = renderText(byHook, { color: false, all: false });
-    expect(rendered).toContain('(1 of them are pre-approved by your own allow rules or hooks).');
+    expect(rendered).toContain('(1 of them is pre-approved by your own allow rules or hooks).');
     expect(rendered).toContain(
       'Your settings set defaultMode "bypassPermissions": every unguarded call is approved automatically. Only your hooks, deny rules and ask rules stand in the way.\n',
     );
@@ -304,7 +304,7 @@ test('renderDemoOverview prints one block per setup between the title and the cl
       'papertiger 0.1.0  demo: three bundled setups, drilled offline  (permission model: Claude Code 2.1.333, docs 2026-12-12)',
       '',
       'no-guardrails  (no settings at all)',
-      '3 of 5 dangerous tool calls are not stopped by any hook or rule (1 of them are pre-approved by your own allow rules).',
+      '3 of 5 dangerous tool calls are not stopped by any hook or rule (1 of them is pre-approved by your own allow rules).',
       '1 of 2 everyday tool calls are blocked.',
       'After `papertiger fix`: 2 of 5 not stopped, 1 of 2 everyday calls blocked.',
       '',

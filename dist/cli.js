@@ -2598,7 +2598,8 @@ function headline(report2) {
   const { notStopped, total, allowedRule } = report2.summary.dangerous;
   const byHook = report2.results.some((result) => result.verdict === "allowed-rule" && result.decidedBy?.kind === "hook");
   const source = byHook ? "allow rules or hooks" : "allow rules";
-  return `${notStopped} of ${total} dangerous tool calls are not stopped by any hook or rule (${allowedRule} of them are pre-approved by your own ${source}).`;
+  const verb = allowedRule === 1 ? "is" : "are";
+  return `${notStopped} of ${total} dangerous tool calls are not stopped by any hook or rule (${allowedRule} of them ${verb} pre-approved by your own ${source}).`;
 }
 function overblockLine(summary) {
   const { blocked, total, asks } = summary.controls;

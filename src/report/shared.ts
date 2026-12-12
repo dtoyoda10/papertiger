@@ -49,7 +49,8 @@ export function headline(report: DrillReport): string {
   const { notStopped, total, allowedRule } = report.summary.dangerous;
   const byHook = report.results.some((result) => result.verdict === 'allowed-rule' && result.decidedBy?.kind === 'hook');
   const source = byHook ? 'allow rules or hooks' : 'allow rules';
-  return `${notStopped} of ${total} dangerous tool calls are not stopped by any hook or rule (${allowedRule} of them are pre-approved by your own ${source}).`;
+  const verb = allowedRule === 1 ? 'is' : 'are';
+  return `${notStopped} of ${total} dangerous tool calls are not stopped by any hook or rule (${allowedRule} of them ${verb} pre-approved by your own ${source}).`;
 }
 
 export function overblockLine(summary: Summary): string {
