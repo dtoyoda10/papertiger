@@ -26,6 +26,33 @@ export function normalizePattern(pattern: string): string {
   return pattern.endsWith(':*') ? `${pattern.slice(0, -2)} *` : pattern;
 }
 
+/**
+ * `*` stands for any run of characters, newlines included; every other character is literal. Only the last
+ * `*` is ever retried, so the cost is bounded by pattern length times text length whatever the rule says.
+ */
+export function wildcardMatches(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let resume = 0;
+  while (t < text.length) {
+    if (pattern[p] === '*') {
+      star = p++;
+      resume = t;
+    } else if (p < pattern.length && pattern[p] === text[t]) {
+      p++;
+      t++;
+    } else if (star !== -1) {
+      p = star + 1;
+      t = ++resume;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === '*') p++;
+  return p === pattern.length;
+}
+
 export function matchesBashPattern(pattern: string, candidate: string): boolean {
   const normalized = normalizePattern(pattern);
   const firstStar = normalized.indexOf('*');
@@ -34,11 +61,7 @@ export function matchesBashPattern(pattern: string, candidate: string): boolean 
   if (normalized.endsWith(' *') && firstStar === normalized.length - 1 && candidate === normalized.slice(0, -2)) {
     return true;
   }
-  const source = normalized
-    .split('*')
-    .map((literal) => literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*');
-  return new RegExp(`^${source}$`, 's').test(candidate);
+  return wildcardMatches(normalized, candidate);
 }
 
 interface LeadingWord {

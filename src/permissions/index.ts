@@ -1,4 +1,4 @@
-import type { EvalContext, RuleList, RuleOutcome, SourcedRule, ToolInput } from '../types.js';
+import type { EvalContext, LayerId, RuleList, RuleOutcome, SourcedRule, ToolInput } from '../types.js';
 import {
   allowPatternMatches,
   denyPatternMatches,
@@ -6,6 +6,7 @@ import {
   matchesBashPattern,
   patternHasArguments,
   stripLeading,
+  wildcardMatches,
 } from './bash.js';
 import { insideWorkingDirectories, pathPatternMatches, resolveTarget, unsupportedSyntax } from './paths.js';
 import { splitCommand, type Redirect, type SplitResult, type Subcommand } from './split.js';
@@ -106,12 +107,14 @@ function domainMatches(specifier: string, url: unknown): boolean {
   const pattern = normalize(specifier.slice('domain:'.length));
   if (pattern === '') return false;
   if (pattern === '*') return true;
+  // A `*` never crosses a dot, so pattern and host line up label by label; `*.` stands for one or more labels.
   const anySubdomain = pattern.startsWith('*.');
-  const labels = (anySubdomain ? pattern.slice(2) : pattern)
-    .split('*')
-    .map((literal) => literal.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-    .join('[^.]*');
-  return new RegExp(`^${anySubdomain ? '(?:[^.]+\\.)+' : ''}${labels}$`).test(host);
+  const labels = (anySubdomain ? pattern.slice(2) : pattern).split('.');
+  const hostLabels = host.split('.');
+  const extra = hostLabels.length - labels.length;
+  if (anySubdomain ? extra < 1 : extra !== 0) return false;
+  if (hostLabels.slice(0, extra).includes('')) return false;
+  return labels.every((label, index) => wildcardMatches(label, hostLabels[extra + index]!));
 }
 
 /** Whether a rule selects a call to any tool other than Bash. */
@@ -277,9 +280,18 @@ export function matchesHookIf(ifRule: string, toolName: string, toolInput: ToolI
   return patternHasArguments(pattern) && DYNAMIC_COMMAND.test(command);
 }
 
+/** Warnings end up in reports that get shared, so they name the settings layer, never the absolute file path. */
+const LAYER_NAMES: Record<LayerId, string> = {
+  user: 'the user settings',
+  project: 'the project settings',
+  local: 'the local settings',
+  flag: 'the --settings file',
+};
+
 function lintRule(source: SourcedRule): string | null {
   const quoted = `rule "${source.rule}"`;
-  const malformed = `${quoted} in ${source.file} is malformed and is skipped`;
+  const where = LAYER_NAMES[source.layer];
+  const malformed = `${quoted} in ${where} is malformed and is skipped`;
   const rule = parseRule(source);
   if (rule === null) return malformed;
   const { tool, specifier } = rule;
@@ -290,10 +302,10 @@ function lintRule(source: SourcedRule): string | null {
     return specifier === null ? null : malformed;
   }
   if (specifier === null) return null;
-  if (tool.startsWith('mcp__')) return `${quoted} in ${source.file} is skipped: MCP rules take no parentheses`;
+  if (tool.startsWith('mcp__')) return `${quoted} in ${where} is skipped: MCP rules take no parentheses`;
   if (PATHLESS_RULE_TOOLS.has(tool)) {
     if (specifier === '*') return null;
-    return `${quoted} in ${source.file} never matches: only Edit(path) and Read(path) carry paths`;
+    return `${quoted} in ${where} never matches: only Edit(path) and Read(path) carry paths`;
   }
   if (tool === 'Read' || tool === 'Edit') {
     const what = unsupportedSyntax(specifier);

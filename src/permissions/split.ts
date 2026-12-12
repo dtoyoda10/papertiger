@@ -18,6 +18,8 @@ export interface SplitResult {
 }
 
 const MAX_COMMAND_LENGTH = 10_000;
+/** Substitutions and groups nest by recursion; far beyond any real command, well below the call-stack limit. */
+const MAX_NESTING = 50;
 const RESERVED_PREFIXES = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'time']);
 const DROPPED_ALONE = new Set(['fi', 'done', 'esac', '}']);
 const DROPPED_HEADS = new Set(['for', 'select', 'case', 'function']);
@@ -54,9 +56,21 @@ class Scanner {
   private pos = 0;
   private heredocs: { delimiter: string; stripTabs: boolean }[] = [];
 
+  private depth = 0;
+
   constructor(private readonly src: string) {}
 
   sequence(closer: Closer): Subcommand[] {
+    if (this.depth === MAX_NESTING) throw new Unparseable();
+    this.depth++;
+    try {
+      return this.commands(closer);
+    } finally {
+      this.depth--;
+    }
+  }
+
+  private commands(closer: Closer): Subcommand[] {
     const { src } = this;
     const out: Subcommand[] = [];
     let cmd = emptyCommand();
