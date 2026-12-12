@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { rejudge } from '../engine.js';
 import { PapertigerError } from '../types.js';
@@ -35,33 +35,68 @@ function controlsChanged(before: DrillReport, after: DrillReport): boolean {
   return before.controls.some((control, index) => after.controls[index]?.verdict !== control.verdict);
 }
 
+function kindOf(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'an array';
+  return typeof value === 'object' ? 'an object' : `a ${typeof value}`;
+}
+
 function patchSettings(before: string, targetFile: string, added: readonly FixRule[]): string {
-  const invalid = (): PapertigerError =>
-    new PapertigerError('settings', `${targetFile} is not valid JSON; fix it before running papertiger fix`);
+  const invalid = (problem: string): PapertigerError =>
+    new PapertigerError('settings', `${problem}; fix it before running papertiger fix`);
   let settings: unknown = {};
   if (before !== '') {
     try {
       settings = JSON.parse(before);
     } catch {
-      throw invalid();
+      throw invalid(`${targetFile} is not valid JSON`);
     }
   }
-  if (!isObject(settings)) throw invalid();
+  if (!isObject(settings)) throw invalid(`${targetFile} holds ${kindOf(settings)}, not a JSON object`);
   settings.permissions ??= {};
   const permissions = settings.permissions;
-  if (!isObject(permissions)) throw invalid();
+  if (!isObject(permissions)) {
+    throw invalid(`"permissions" in ${targetFile} is ${kindOf(permissions)}, not an object`);
+  }
   for (const { list, rule } of added) {
     permissions[list] ??= [];
     const entries = permissions[list];
-    if (!Array.isArray(entries)) throw invalid();
+    if (!Array.isArray(entries)) {
+      throw invalid(`"permissions.${list}" in ${targetFile} is ${kindOf(entries)}, not an array of rules`);
+    }
     entries.push(rule);
   }
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
+/**
+ * `fix` prints and rewrites exactly one file. A link at `.claude` or at the settings file would make that some
+ * other file, possibly outside the project, so a link is refused instead of followed.
+ */
+function existsWithoutLinks(targetFile: string): boolean {
+  for (const entry of [path.dirname(targetFile), targetFile]) {
+    let stats;
+    try {
+      stats = lstatSync(entry);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+      throw new PapertigerError('io', `cannot read ${entry}: ${errorReason(error)}`);
+    }
+    if (stats.isSymbolicLink()) {
+      throw new PapertigerError(
+        'settings',
+        `${entry} is a symbolic link; papertiger fix only reads and rewrites a regular .claude/settings.json`,
+        'Replace the link with a regular file, then run papertiger fix again.',
+      );
+    }
+  }
+  return true;
+}
+
 export function planFix(report: DrillReport): FixPlan {
   const targetFile = path.join(report.setup.cwd, '.claude', 'settings.json');
-  const targetExists = existsSync(targetFile);
+  const targetExists = existsWithoutLinks(targetFile);
   let before = '';
   if (targetExists) {
     try {
