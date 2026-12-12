@@ -33,6 +33,12 @@ type ReadResult =
   /** `malformed`: the content is at fault, which Claude Code skips too; otherwise papertiger could not or would not read it. */
   | { status: 'invalid'; reason: string; malformed: boolean };
 
+function kindOf(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'an array';
+  return typeof value === 'object' ? 'an object' : `a ${typeof value}`;
+}
+
 function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -229,11 +235,22 @@ export function discoverSetupFrom(options: DiscoverOptions, managedSettingsFiles
   let hooksDisabled = false;
 
   for (const layer of loaded) {
-    const permissions = isObject(layer.settings.permissions) ? layer.settings.permissions : {};
+    const rawPermissions = layer.settings.permissions;
+    if (rawPermissions !== undefined && !isObject(rawPermissions)) {
+      warn(`"permissions" in ${layer.display} is ${kindOf(rawPermissions)}, not an object; papertiger reads no rules from it`);
+    }
+    const permissions = isObject(rawPermissions) ? rawPermissions : {};
 
     for (const list of RULE_LISTS) {
       const entries = permissions[list];
-      if (!Array.isArray(entries)) continue;
+      if (entries === undefined) continue;
+      if (!Array.isArray(entries)) {
+        // Said up front: otherwise the first sign of it is `papertiger fix` refusing to edit the file.
+        warn(
+          `"permissions.${list}" in ${layer.display} is ${kindOf(entries)}, not an array of rules; papertiger reads no ${list} rules from it`,
+        );
+        continue;
+      }
       for (const entry of entries) {
         if (typeof entry === 'string') rules.push({ list, rule: entry, layer: layer.id, file: layer.file });
         else warn(`ignored a non-string entry in permissions.${list} of ${layer.display}`);

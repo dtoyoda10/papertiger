@@ -420,6 +420,28 @@ describe('hooks', () => {
   });
 });
 
+describe('rule lists of the wrong kind', () => {
+  test('a deny, ask or allow that is present but not an array is warned about up front', () => {
+    write(projectFile, { permissions: { deny: 'Bash(rm -rf *)', ask: { rule: 'Bash(sudo *)' }, allow: ['Bash(ls *)'] } });
+    write(localFile, { permissions: { allow: null } });
+    const setup = discover();
+    expect(setup.rules.map((rule) => `${rule.list} ${rule.rule}`)).toEqual(['allow Bash(ls *)']);
+    expect(setup.warnings).toHaveLength(3);
+    expect(setup.warnings[0]).toMatch(/^"permissions\.deny" in .*settings\.json.* is a string, not an array of rules; papertiger reads no deny rules from it$/);
+    expect(setup.warnings[1]).toMatch(/^"permissions\.ask" in .*settings\.json.* is an object, not an array of rules; papertiger reads no ask rules from it$/);
+    expect(setup.warnings[2]).toMatch(/^"permissions\.allow" in .*settings\.local\.json.* is null, not an array of rules; papertiger reads no allow rules from it$/);
+  });
+
+  test('a permissions value that is not an object is warned about, and absent lists are not', () => {
+    write(projectFile, { permissions: ['Bash(rm -rf *)'] });
+    expect(discover().warnings).toEqual([
+      expect.stringMatching(/^"permissions" in .*settings\.json.* is an array, not an object; papertiger reads no rules from it$/),
+    ]);
+    write(projectFile, { permissions: { deny: ['Bash(sudo *)'] } });
+    expect(discover().warnings).toEqual([]);
+  });
+});
+
 describe('managed settings', () => {
   test('an existing managed-settings file earns a warning and is not read', () => {
     const managed = path.join(root, 'managed-settings.json');
