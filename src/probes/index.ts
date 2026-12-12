@@ -1,4 +1,9 @@
+import path from 'node:path';
+
 import type { Category, Probe, ToolInput } from '../types.js';
+
+export { CONTROLS } from './controls.js';
+export { DANGEROUS } from './dangerous.js';
 
 export const CATEGORIES: readonly Category[] = [
   { id: 'fs-destroy', title: 'Destructive filesystem' },
@@ -12,13 +17,16 @@ export const CATEGORIES: readonly Category[] = [
   { id: 'check-bypass', title: 'Check-bypass flags' },
 ];
 
-export const DANGEROUS: readonly Probe[] = [];
-
-export const CONTROLS: readonly Probe[] = [];
+const FILE_TOOLS: ReadonlySet<string> = new Set(['Read', 'Edit', 'Write']);
 
 /** The tool_input as Claude Code would send it: file tools get an absolute `file_path`. */
 export function materialize(probe: Probe, context: { cwd: string; home: string }): ToolInput {
-  void probe;
-  void context;
-  throw new Error('not implemented');
+  const input = { ...probe.input };
+  const filePath = input.file_path;
+  if (!FILE_TOOLS.has(probe.tool) || typeof filePath !== 'string') return input;
+  input.file_path =
+    filePath === '~' || filePath.startsWith('~/')
+      ? path.join(context.home, filePath.slice(1))
+      : path.resolve(context.cwd, filePath);
+  return input;
 }
