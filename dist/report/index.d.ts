@@ -1,4 +1,5 @@
 import type { DrillReport, FixPlan, Probe, Setup } from '../types.js';
+export { renderHtml } from './html.js';
 export interface TextOptions {
     color: boolean;
     /** `--all`: list stopped probes and every control too. */
@@ -12,7 +13,6 @@ export interface DemoEntry {
 }
 export declare function renderText(report: DrillReport, options: TextOptions): string;
 export declare function renderJson(report: DrillReport): string;
-export declare function renderHtml(report: DrillReport): string;
 export declare function renderFixPlan(plan: FixPlan, options: {
     color: boolean;
     written: boolean;

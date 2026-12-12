@@ -254,7 +254,7 @@ export interface FixPlan {
     afterSummary: Summary;
     /** Dangerous probes still not stopped after the fix, in battery order. */
     remaining: {
-        probeId: string;
+        probe: Probe;
         reason: string;
     }[];
 }
