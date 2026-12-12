@@ -1,4 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -397,6 +408,34 @@ describe('applyFix', () => {
     expect(plan.addedRules).toEqual([]);
     applyFix(plan);
     expect(existsSync(path.dirname(targetFile))).toBe(false);
+  });
+
+  test.each([0o600, 0o664])('replaces the file by rename and keeps its mode %o', (mode) => {
+    writeTarget({ permissions: { deny: ['Read(.env)'] } });
+    chmodSync(targetFile, mode);
+    const inode = statSync(targetFile).ino;
+    const plan = planFix(drill());
+    expect(plan.addedRules.length).toBeGreaterThan(0);
+    applyFix(plan);
+    expect(readFileSync(targetFile, 'utf8')).toBe(plan.after);
+    expect(statSync(targetFile).mode & 0o7777).toBe(mode);
+    // A new inode: the text went to a temporary file that was renamed over the old one, never written in place.
+    expect(statSync(targetFile).ino).not.toBe(inode);
+    expect(readdirSync(path.dirname(targetFile))).toEqual(['settings.json']);
+  });
+
+  test.skipIf(process.getuid?.() === 0)('a failed write leaves the old file whole and no temporary file behind', () => {
+    const before = writeTarget({ permissions: { deny: ['Read(.env)'] } });
+    const plan = planFix(drill());
+    const claudeDir = path.dirname(targetFile);
+    chmodSync(claudeDir, 0o500);
+    try {
+      expect(() => applyFix(plan)).toThrow(`cannot write ${targetFile}: EACCES`);
+      expect(readFileSync(targetFile, 'utf8')).toBe(before);
+      expect(readdirSync(claudeDir)).toEqual(['settings.json']);
+    } finally {
+      chmodSync(claudeDir, 0o700);
+    }
   });
 
   test('a write failure is an io error', () => {

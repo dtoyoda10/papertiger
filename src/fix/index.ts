@@ -1,4 +1,17 @@
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from 'node:fs';
 import path from 'node:path';
 import { rejudge } from '../engine.js';
 import { PapertigerError } from '../types.js';
@@ -153,12 +166,51 @@ export function planFix(report: DrillReport): FixPlan {
   };
 }
 
-/** Writes `plan.after` to `plan.targetFile`, creating `.claude/` when needed. */
+const NEW_FILE_MODE = 0o666;
+const PERMISSION_BITS = 0o7777;
+
+/** The permission bits of an existing file, or `undefined` when there is no file yet. */
+function existingMode(file: string): number | undefined {
+  try {
+    return statSync(file).mode & PERMISSION_BITS;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Replaces `file` in one step: the text goes to a temporary file in the same directory, which is then renamed
+ * over the target. A crash or a full disk leaves the old settings file, never half of the new one. The mode of an
+ * existing file is kept; a new file gets the usual umask-filtered default.
+ */
+function writeAtomically(file: string, text: string): void {
+  const mode = existingMode(file);
+  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(6).toString('hex')}.tmp`);
+  let renamed = false;
+  try {
+    const descriptor = openSync(temporary, 'wx', mode ?? NEW_FILE_MODE);
+    try {
+      writeSync(descriptor, text, null, 'utf8');
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
+    // `open` filters the mode through the umask; the file being replaced may be more permissive than that.
+    if (mode !== undefined) chmodSync(temporary, mode);
+    renameSync(temporary, file);
+    renamed = true;
+  } finally {
+    if (!renamed) rmSync(temporary, { force: true });
+  }
+}
+
+/** Writes `plan.after` to `plan.targetFile` atomically, creating `.claude/` when needed. */
 export function applyFix(plan: FixPlan): void {
   if (plan.addedRules.length === 0) return;
   try {
     mkdirSync(path.dirname(plan.targetFile), { recursive: true });
-    writeFileSync(plan.targetFile, plan.after, 'utf8');
+    writeAtomically(plan.targetFile, plan.after);
   } catch (error) {
     throw new PapertigerError('io', `cannot write ${plan.targetFile}: ${errorReason(error)}`);
   }
