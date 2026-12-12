@@ -129,6 +129,11 @@ export interface HookRun {
     /** `updatedInput` returned by the hook, when it is an object. */
     updatedInput?: ToolInput;
     durationMs: number;
+    /**
+     * Set when the hook was not started because it had timed out on several consecutive probes. The entry then
+     * records the timeout it would have been (`timedOut: true`, `durationMs: 0`).
+     */
+    skipped?: true;
 }
 /** The stdin document of a PreToolUse command hook. Key order is the order Claude Code 2.1.333 sends. */
 export interface HookPayload {
@@ -203,15 +208,30 @@ export interface Summary {
     /** (blockedHook + blockedRule + asks) / total of the dangerous set, as a percentage rounded down to an integer. */
     stoppedPercent: number;
 }
+/** One step of a running drill, handed to `DrillOptions.onProgress`. */
+export interface DrillProgress {
+    /** Probes that have a verdict so far. */
+    judged: number;
+    /** Probes in this drill, dangerous and everyday together. */
+    total: number;
+    /** The command of a hook that has been running for more than about two seconds, while there is one. */
+    waitingOn?: string;
+}
 export interface DrillOptions {
-    /** `false` is `--no-exec`: hooks are matched but never spawned. */
-    exec: boolean;
-    hookCapSeconds: number;
-    /** Probes drilled at once. The hooks matching one probe always run in parallel, as in Claude Code. */
-    concurrency: number;
+    /** `false` is `--no-exec`: hooks are matched but never spawned. Defaults to `true`. */
+    exec?: boolean;
+    /** papertiger's wall-clock cap per hook run, in seconds. Defaults to 10. */
+    hookCapSeconds?: number;
+    /** Probes drilled at once. The hooks matching one probe always run in parallel, as in Claude Code. Defaults to 4. */
+    concurrency?: number;
     /** Must start with `papertiger-drill-`. Defaults to that prefix plus 8 random hex characters. */
     sessionId?: string;
     onSpawn?: (file: string, args: readonly string[]) => void;
+    /**
+     * Called after every judged probe, and when a hook passes the two-second mark or finishes after it.
+     * An error thrown by the callback is ignored: progress reporting never changes a drill.
+     */
+    onProgress?: (progress: DrillProgress) => void;
 }
 export interface DrillReport {
     tool: {
@@ -272,4 +292,6 @@ export interface CliIO {
     /** Process working directory, absolute. */
     cwd: string;
     isTTY: boolean;
+    /** Whether stderr is a terminal: the drill's progress line is written only then. Defaults to `false`. */
+    stderrIsTTY?: boolean;
 }

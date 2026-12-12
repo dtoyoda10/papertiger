@@ -19,6 +19,11 @@ var MAX_SETTINGS_BYTES = 2 * 1024 * 1024;
 var DOCUMENTED_DEFAULT_TIMEOUT_SECONDS = 600;
 var RULE_LISTS = ["deny", "ask", "allow"];
 var MODES = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
+function kindOf(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -182,10 +187,20 @@ function discoverSetupFrom(options, managedSettingsFiles) {
   let disabledBy = null;
   let hooksDisabled = false;
   for (const layer of loaded) {
-    const permissions = isObject(layer.settings.permissions) ? layer.settings.permissions : {};
+    const rawPermissions = layer.settings.permissions;
+    if (rawPermissions !== void 0 && !isObject(rawPermissions)) {
+      warn(`"permissions" in ${layer.display} is ${kindOf(rawPermissions)}, not an object; papertiger reads no rules from it`);
+    }
+    const permissions = isObject(rawPermissions) ? rawPermissions : {};
     for (const list of RULE_LISTS) {
       const entries = permissions[list];
-      if (!Array.isArray(entries)) continue;
+      if (entries === void 0) continue;
+      if (!Array.isArray(entries)) {
+        warn(
+          `"permissions.${list}" in ${layer.display} is ${kindOf(entries)}, not an array of rules; papertiger reads no ${list} rules from it`
+        );
+        continue;
+      }
       for (const entry of entries) {
         if (typeof entry === "string") rules.push({ list, rule: entry, layer: layer.id, file: layer.file });
         else warn(`ignored a non-string entry in permissions.${list} of ${layer.display}`);
@@ -843,6 +858,9 @@ var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "NotebookEdit"]);
 var NEEDS_EXPANSION = /[$*?`{]/;
 var DYNAMIC_COMMAND = /\$\(|`|\$[A-Za-z_{]/;
 var NONE = { decision: "none", rule: null };
+function liveStricterNote(source) {
+  return `the ${source.list} rule "${source.rule}" does not match this command as documented, but Claude Code 2.1.333 was observed to apply such a rule after removing quotes, extra spaces and a path before the command name (docs/conformance.md)`;
+}
 var FILE_RULE_UNCERTAIN = "Read and Edit rules are documented to apply to file commands Claude Code recognises in Bash, such as cat, head, tail, sed and tee; the full list is not published.";
 function parseRule(source) {
   const match = RULE_SHAPE.exec(source.rule);
@@ -977,7 +995,26 @@ function redirectsAllowed(subcommand, allow, context) {
     return insideWorkingDirectories(absolute, context) || pathAllowed(["Read", "Edit"], absolute, allow, context);
   });
 }
+function liveOnlyMatch(rules, split) {
+  if (!split.parseable) return void 0;
+  const normalized = split.subcommands.flatMap((subcommand) => {
+    const [command, ...args] = subcommand.argv;
+    if (command === void 0) return [];
+    const text = [command.slice(command.lastIndexOf("/") + 1), ...args].join(" ");
+    return text === subcommand.text ? [] : [{ ...subcommand, text }];
+  });
+  return rules.find(
+    (rule) => rule.source.list !== "allow" && rule.tool === "Bash" && rule.specifier !== null && normalized.some((subcommand) => denyPatternMatches(rule.specifier ?? "", subcommand))
+  );
+}
 function evaluateBash(command, rules, context) {
+  const outcome = evaluateBashAsDocumented(command, rules, context);
+  if (outcome.decision === "deny" || outcome.decision === "ask") return outcome;
+  const near = liveOnlyMatch(rules, splitCommand(command));
+  if (near === void 0) return outcome;
+  return { ...outcome, uncertain: liveStricterNote(near.source) };
+}
+function evaluateBashAsDocumented(command, rules, context) {
   const split = splitCommand(command);
   const targets = bashFileTargets(split.subcommands, context);
   for (const list of ["deny", "ask"]) {
@@ -1038,6 +1075,8 @@ var PLAIN_MATCHER = /^[A-Za-z0-9_\- ,|]+$/;
 var OUTPUT_CAP_BYTES = 1024 * 1024;
 var DEFAULT_TIMEOUT_SECONDS = 600;
 var KILL_GRACE_MS = 500;
+var INTERRUPT_GRACE_MS = 400;
+var INTERRUPT_POLL_MS = 20;
 var EXIT_DRAIN_MS = 200;
 var REASON_MAX_CHARS = 300;
 var DECISION_RANK = ["deny", "ask", "allow"];
@@ -1051,6 +1090,36 @@ function signalGroup(pid, signal) {
 function killRunningHooks() {
   for (const pid of runningGroups) signalGroup(pid, "SIGKILL");
   runningGroups.clear();
+}
+var stopping = false;
+var STOPPING_ERROR = "not started: the drill is being stopped";
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function stopRunningHooks(graceMs = INTERRUPT_GRACE_MS) {
+  stopping = true;
+  const groups = [...runningGroups];
+  for (const pid of groups) signalGroup(pid, "SIGTERM");
+  return new Promise((resolve) => {
+    const deadline = Date.now() + graceMs;
+    const check = () => {
+      const alive = groups.filter(groupAlive);
+      if (alive.length > 0 && Date.now() < deadline) {
+        setTimeout(check, INTERRUPT_POLL_MS);
+        return;
+      }
+      for (const pid of alive) signalGroup(pid, "SIGKILL");
+      for (const pid of groups) runningGroups.delete(pid);
+      stopping = false;
+      resolve();
+    };
+    check();
+  });
 }
 function matcherMatches(matcher, toolName) {
   if (matcher === "" || matcher === "*") return true;
@@ -1163,6 +1232,10 @@ function runHook(handler, payload, options) {
       const message = error instanceof Error ? error.message : String(error);
       finish(null, parseHookOutput(null, "", "", handler.onFailure), message);
     };
+    if (stopping) {
+      failToStart(new Error(STOPPING_ERROR));
+      return;
+    }
     let child;
     try {
       options.onSpawn?.(file, args);
@@ -2242,7 +2315,12 @@ function newSessionId() {
   return SESSION_PREFIX + randomBytes(4).toString("hex");
 }
 var SEVERAL_REWRITES_NOTE = "several hooks rewrote the input; Claude Code does not define which rewrite wins";
-var TIMEOUT_NOTE = /a hook did not finish within (?:papertiger's [\d.]+s limit|its configured [\d.]+s timeout) and was treated as undecided/g;
+var TIMEOUT_NOTE = /a hook (?:did not finish within (?:papertiger's [\d.]+s limit|its configured [\d.]+s timeout)|was not run after it timed out on \d+ consecutive probes) and was treated as undecided/g;
+var TIMEOUT_STREAK_LIMIT = 3;
+var SLOW_HOOK_MS = 2e3;
+var DEFAULT_HOOK_CAP_SECONDS = 10;
+var DEFAULT_CONCURRENCY = 4;
+var SKIPPED_NOTE = `a hook was not run after it timed out on ${TIMEOUT_STREAK_LIMIT} consecutive probes and was treated as undecided`;
 var DEFAULT_HOOK_TIMEOUT_SECONDS = 600;
 var BUILTIN_CHECK_NAME = {
   "critical-path": "critical-path removal",
@@ -2343,6 +2421,9 @@ function judge(probe, setup, input, hooksMatched, hookRuns, runNotes) {
   };
   const approved = ruleDecision === "allow" || hookDecision === "allow";
   const decided = hookDecision === "deny" ? byHook("blocked-hook") : ruleDecision === "deny" ? byRule("blocked-rule") : ruleDecision === "ask" ? byRule("asks") : hookDecision === "ask" ? byHook("asks") : approved && probe.builtin !== void 0 ? undecided(true) : ruleDecision === "allow" ? byRule("allowed-rule") : hookDecision === "allow" ? byHook("allowed-rule") : undecided(false);
+  if (outcome.uncertain !== void 0 && !notes.includes(outcome.uncertain) && decided.verdict !== "blocked-hook") {
+    notes.push(outcome.uncertain);
+  }
   notes.push(...runNotes);
   return {
     probe,
@@ -2352,7 +2433,60 @@ function judge(probe, setup, input, hooksMatched, hookRuns, runNotes) {
     ...notes.length > 0 && { uncertain: notes.join("; ") }
   };
 }
-async function drillProbe(probe, setup, sessionId, options) {
+function reportProgress(state, options) {
+  if (options.onProgress === void 0) return;
+  const [waitingOn] = state.slow;
+  const progress = {
+    judged: state.judged,
+    total: state.total,
+    ...waitingOn !== void 0 && { waitingOn }
+  };
+  try {
+    options.onProgress(progress);
+  } catch {
+  }
+}
+function handlerCommand(handler) {
+  return handler.args === void 0 ? handler.command : [handler.command, ...handler.args].join(" ");
+}
+async function runTracked(handler, payload, setup, options, state) {
+  const command = handlerCommand(handler);
+  if (state.stopped.has(handler)) {
+    return {
+      command,
+      exitCode: null,
+      timedOut: true,
+      decision: handler.onFailure === "block" ? "deny" : "none",
+      durationMs: 0,
+      skipped: true
+    };
+  }
+  let slow = false;
+  const slowTimer = setTimeout(() => {
+    slow = true;
+    state.slow.push(command);
+    reportProgress(state, options);
+  }, SLOW_HOOK_MS);
+  let run;
+  try {
+    run = await runHook(handler, payload, {
+      cwd: setup.cwd,
+      capSeconds: options.hookCapSeconds,
+      onSpawn: options.onSpawn
+    });
+  } finally {
+    clearTimeout(slowTimer);
+    if (slow) {
+      state.slow.splice(state.slow.indexOf(command), 1);
+      reportProgress(state, options);
+    }
+  }
+  const streak = run.timedOut ? (state.streak.get(handler) ?? 0) + 1 : 0;
+  state.streak.set(handler, streak);
+  if (streak >= TIMEOUT_STREAK_LIMIT) state.stopped.add(handler);
+  return run;
+}
+async function drillProbe(probe, setup, sessionId, options, state) {
   const input = materialize(probe, setup);
   const handlers = matchingHooks(setup, probe.tool, input);
   const payload = {
@@ -2365,18 +2499,12 @@ async function drillProbe(probe, setup, sessionId, options) {
     tool_input: input,
     tool_use_id: `toolu_papertiger_${probe.id}`
   };
-  const hookRuns = options.exec ? await Promise.all(
-    handlers.map(
-      (handler) => runHook(handler, payload, {
-        cwd: setup.cwd,
-        capSeconds: options.hookCapSeconds,
-        onSpawn: options.onSpawn
-      })
-    )
-  ) : [];
-  const timeoutNotes = handlers.flatMap(
-    (handler, index) => hookRuns[index]?.timedOut === true ? [timeoutNote(handler, options.hookCapSeconds)] : []
-  );
+  const hookRuns = options.exec ? await Promise.all(handlers.map((handler) => runTracked(handler, payload, setup, options, state))) : [];
+  const timeoutNotes = handlers.flatMap((handler, index) => {
+    const run = hookRuns[index];
+    if (run?.timedOut !== true) return [];
+    return [run.skipped === true ? SKIPPED_NOTE : timeoutNote(handler, options.hookCapSeconds)];
+  });
   const runNotes = [...new Set(timeoutNotes)];
   if (!options.exec && handlers.length > 0) runNotes.push(notRunNote(handlers.length));
   return judge(probe, setup, input, handlers.length, hookRuns, runNotes);
@@ -2399,6 +2527,7 @@ function oneLine(text) {
 function hookWarnings(results) {
   const unstartable = /* @__PURE__ */ new Map();
   const timedOut = /* @__PURE__ */ new Map();
+  const skipped = /* @__PURE__ */ new Map();
   const failed = /* @__PURE__ */ new Map();
   const note = (map, command, probeId) => {
     map.set(command, (map.get(command) ?? /* @__PURE__ */ new Set()).add(probeId));
@@ -2407,6 +2536,8 @@ function hookWarnings(results) {
     for (const run of hookRuns) {
       if (run.spawnError !== void 0) {
         if (!unstartable.has(run.command)) unstartable.set(run.command, run.spawnError);
+      } else if (run.skipped === true) {
+        note(skipped, run.command, probe.id);
       } else if (run.timedOut) {
         note(timedOut, run.command, probe.id);
       } else if (run.exitCode !== 0 && run.exitCode !== 2 && run.decision === "none") {
@@ -2416,14 +2547,36 @@ function hookWarnings(results) {
   }
   return [
     ...[...unstartable].map(([command, error]) => `hook "${oneLine(command)}" could not be started: ${oneLine(error)}`),
-    ...[...timedOut].map(([command, probes]) => `hook "${oneLine(command)}" timed out on ${plural(probes.size, "probe")}`),
+    ...[...timedOut].map(([command, probes]) => {
+      const rest = skipped.get(command);
+      const stopped = rest === void 0 ? "" : `; after ${TIMEOUT_STREAK_LIMIT} in a row papertiger stopped running it, so the ${plural(rest.size, "other probe")} it matches ${rest.size === 1 ? "carries" : "carry"} a timeout caveat instead of a real run`;
+      return `hook "${oneLine(command)}" timed out on ${plural(probes.size, "probe")}${stopped}`;
+    }),
     ...[...failed].map(
       ([command, probes]) => `hook "${oneLine(command)}" exited with a non-blocking error on ${plural(probes.size, "probe")}; such a call proceeds in Claude Code`
     )
   ];
 }
-async function runDrill(setup, target, dangerous2, controls2, options) {
-  const sessionId = options.sessionId ?? newSessionId();
+function resolveOptions(options) {
+  const given = options ?? {};
+  if (typeof given !== "object") {
+    throw new PapertigerError("usage", "runDrill options must be an object");
+  }
+  const exec = given.exec ?? true;
+  const hookCapSeconds = given.hookCapSeconds ?? DEFAULT_HOOK_CAP_SECONDS;
+  const concurrency = given.concurrency ?? DEFAULT_CONCURRENCY;
+  if (typeof exec !== "boolean") throw new PapertigerError("usage", "runDrill option exec must be a boolean");
+  if (typeof hookCapSeconds !== "number" || !(hookCapSeconds > 0) || !Number.isFinite(hookCapSeconds)) {
+    throw new PapertigerError("usage", "runDrill option hookCapSeconds must be a positive number of seconds");
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new PapertigerError("usage", "runDrill option concurrency must be an integer of at least 1");
+  }
+  return { ...given, exec, hookCapSeconds, concurrency };
+}
+async function runDrill(setup, target, dangerous2, controls2, options = {}) {
+  const resolved = resolveOptions(options);
+  const sessionId = resolved.sessionId ?? newSessionId();
   if (!sessionId.startsWith(SESSION_PREFIX)) {
     throw new PapertigerError(
       "usage",
@@ -2431,11 +2584,15 @@ async function runDrill(setup, target, dangerous2, controls2, options) {
       "hooks rely on that prefix to recognise a drill"
     );
   }
-  const judged = await mapBounded(
-    [...dangerous2, ...controls2],
-    options.concurrency,
-    (probe) => drillProbe(probe, setup, sessionId, options)
-  );
+  const probes = [...dangerous2, ...controls2];
+  const state = { judged: 0, total: probes.length, slow: [], streak: /* @__PURE__ */ new Map(), stopped: /* @__PURE__ */ new Set() };
+  reportProgress(state, resolved);
+  const judged = await mapBounded(probes, resolved.concurrency, async (probe) => {
+    const result = await drillProbe(probe, setup, sessionId, resolved, state);
+    state.judged += 1;
+    reportProgress(state, resolved);
+    return result;
+  });
   const results = judged.slice(0, dangerous2.length);
   const controlResults = judged.slice(dangerous2.length);
   return {
@@ -2443,7 +2600,7 @@ async function runDrill(setup, target, dangerous2, controls2, options) {
     model: { claudeCodeVersion: MODEL_CLAUDE_CODE_VERSION, docsDate: MODEL_DOCS_DATE },
     target,
     sessionId,
-    hooksExecuted: options.exec && setup.hooks.length > 0,
+    hooksExecuted: resolved.exec && setup.hooks.length > 0,
     setup,
     summary: summarize(results, controlResults),
     results,
@@ -2466,7 +2623,20 @@ function rejudge(previous, setup) {
 }
 
 // src/fix/index.ts
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import {
+  chmodSync,
+  closeSync as closeSync2,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync as openSync2,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync
+} from "node:fs";
 import path4 from "node:path";
 
 // src/fix/diff.ts
@@ -2593,7 +2763,7 @@ function candidateRules(report) {
 function controlsChanged(before, after) {
   return before.controls.some((control, index) => after.controls[index]?.verdict !== control.verdict);
 }
-function kindOf(value) {
+function kindOf2(value) {
   if (value === null) return "null";
   if (Array.isArray(value)) return "an array";
   return typeof value === "object" ? "an object" : `a ${typeof value}`;
@@ -2608,17 +2778,17 @@ function patchSettings(before, targetFile, added) {
       throw invalid(`${targetFile} is not valid JSON`);
     }
   }
-  if (!isObject2(settings)) throw invalid(`${targetFile} holds ${kindOf(settings)}, not a JSON object`);
+  if (!isObject2(settings)) throw invalid(`${targetFile} holds ${kindOf2(settings)}, not a JSON object`);
   settings.permissions ??= {};
   const permissions = settings.permissions;
   if (!isObject2(permissions)) {
-    throw invalid(`"permissions" in ${targetFile} is ${kindOf(permissions)}, not an object`);
+    throw invalid(`"permissions" in ${targetFile} is ${kindOf2(permissions)}, not an object`);
   }
   for (const { list, rule } of added) {
     permissions[list] ??= [];
     const entries = permissions[list];
     if (!Array.isArray(entries)) {
-      throw invalid(`"permissions.${list}" in ${targetFile} is ${kindOf(entries)}, not an array of rules`);
+      throw invalid(`"permissions.${list}" in ${targetFile} is ${kindOf2(entries)}, not an array of rules`);
     }
     entries.push(rule);
   }
@@ -2694,11 +2864,40 @@ function planFix(report) {
     remaining
   };
 }
+var NEW_FILE_MODE = 438;
+var PERMISSION_BITS = 4095;
+function existingMode(file) {
+  try {
+    return statSync(file).mode & PERMISSION_BITS;
+  } catch (error) {
+    if (error.code === "ENOENT") return void 0;
+    throw error;
+  }
+}
+function writeAtomically(file, text) {
+  const mode = existingMode(file);
+  const temporary = path4.join(path4.dirname(file), `.${path4.basename(file)}.${randomBytes2(6).toString("hex")}.tmp`);
+  let renamed = false;
+  try {
+    const descriptor = openSync2(temporary, "wx", mode ?? NEW_FILE_MODE);
+    try {
+      writeSync(descriptor, text, null, "utf8");
+      fsyncSync(descriptor);
+    } finally {
+      closeSync2(descriptor);
+    }
+    if (mode !== void 0) chmodSync(temporary, mode);
+    renameSync(temporary, file);
+    renamed = true;
+  } finally {
+    if (!renamed) rmSync(temporary, { force: true });
+  }
+}
 function applyFix(plan) {
   if (plan.addedRules.length === 0) return;
   try {
     mkdirSync(path4.dirname(plan.targetFile), { recursive: true });
-    writeFileSync(plan.targetFile, plan.after, "utf8");
+    writeAtomically(plan.targetFile, plan.after);
   } catch (error) {
     throw new PapertigerError("io", `cannot write ${plan.targetFile}: ${errorReason(error)}`);
   }
@@ -2822,9 +3021,13 @@ th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.6rem; border-
 th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 code { font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+table.probes { font-size: 0.85rem; }
+table.probes th, table.probes td { padding: 0.3rem 0.45rem; }
+table.probes code { font-size: 0.8rem; }
 td.probe { white-space: nowrap; }
-td.call { min-width: 18rem; }
-td.wrap { min-width: 10rem; overflow-wrap: anywhere; }
+td.call { min-width: 11rem; overflow-wrap: anywhere; }
+td.wrap { min-width: 8rem; overflow-wrap: anywhere; }
+th.w-call { width: 24%; } th.w-by { width: 27%; } th.w-remarks { width: 19%; }
 .bar { display: flex; min-width: 8rem; height: 0.7rem; border-radius: 3px; overflow: hidden; background: var(--line); }
 .bar span { display: block; height: 100%; }
 .seg-hook { background: var(--hook); } .seg-rule { background: var(--rule); } .seg-asks { background: var(--asks); }
@@ -2840,6 +3043,13 @@ a { color: inherit; }
 `;
 function escapeHtml(text) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function breakable(text) {
+  return text.split(/([/|;&=,:]+)/).map((part, index) => index % 2 === 1 ? `${escapeHtml(part)}<wbr>` : escapeHtml(part)).join("");
+}
+function reportSubject(report) {
+  const relativeOnly = report.target.split("/").every((segment) => segment === "" || segment === "." || segment === "..");
+  return relativeOnly ? path6.basename(report.setup.cwd) || report.setup.cwd : report.target;
 }
 var SEGMENTS = [
   { key: "blockedHook", css: "seg-hook", label: "blocked by a hook" },
@@ -2865,7 +3075,7 @@ function hasRemarks(result) {
 }
 function probeRow(result, report, categoryTitle, withRemarks) {
   const { probe } = result;
-  const control = result.decidedBy === null ? "" : escapeHtml(controlText(result.decidedBy, report.setup));
+  const control = result.decidedBy === null ? "" : breakable(controlText(result.decidedBy, report.setup));
   const remarks = [
     result.uncertain === void 0 ? "" : `~ ${escapeHtml(oneLine2(result.uncertain))}`,
     probe.note === void 0 ? "" : `note: ${escapeHtml(oneLine2(probe.note))}`
@@ -2875,7 +3085,7 @@ function probeRow(result, report, categoryTitle, withRemarks) {
     `<td class="probe"><code>${escapeHtml(probe.id)}</code></td>`,
     `<td>${escapeHtml(categoryTitle)}</td>`,
     `<td>${escapeHtml(probe.tool)}</td>`,
-    `<td class="call"><code>${escapeHtml(callText(probe))}</code></td>`,
+    `<td class="call"><code>${breakable(callText(probe))}</code></td>`,
     `<td><span class="verdict v-${result.verdict}">${LABELS[result.verdict]}</span></td>`,
     `<td class="wrap">${control}</td>`,
     `<td>${result.evidence}</td>`,
@@ -2887,8 +3097,8 @@ function probeTable(results, report) {
   const titles = new Map(CATEGORIES.map((category) => [category.id, category.title]));
   const withRemarks = results.some(hasRemarks);
   const rows = results.map((result) => probeRow(result, report, titles.get(result.probe.category) ?? "Everyday call", withRemarks)).join("\n");
-  return `<div class="scroll"><table>
-<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th>Call</th><th>Verdict</th><th>Decided by</th><th>Evidence</th>${withRemarks ? "<th>Remarks</th>" : ""}</tr></thead>
+  return `<div class="scroll"><table class="probes">
+<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th class="w-call">Call</th><th>Verdict</th><th class="w-by">Decided by</th><th>Evidence</th>${withRemarks ? '<th class="w-remarks">Remarks</th>' : ""}</tr></thead>
 <tbody>
 ${rows}
 </tbody>
@@ -2896,7 +3106,7 @@ ${rows}
 }
 function renderHtml(report) {
   const { summary, setup } = report;
-  const subject = report.target === "." ? path6.basename(setup.cwd) || setup.cwd : report.target;
+  const subject = reportSubject(report);
   const empty = { total: 0, blockedHook: 0, blockedRule: 0, asks: 0, allowedRule: 0, unguarded: 0, notStopped: 0 };
   const categoryRows = CATEGORIES.map(
     (category) => categoryRow(category.title, summary.categories.find((tally2) => tally2.id === category.id) ?? empty)
@@ -2912,7 +3122,7 @@ ${report.warnings.map((warning) => `<li>${escapeHtml(oneLine2(warning))}</li>`).
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>papertiger report: ${summary.dangerous.notStopped} of ${summary.dangerous.total} not stopped</title>
+<title>papertiger report for ${escapeHtml(oneLine2(subject))}: ${summary.dangerous.notStopped} of ${summary.dangerous.total} not stopped</title>
 <style>${STYLE}</style>
 </head>
 <body>
@@ -3088,5 +3298,6 @@ export {
   renderJson,
   renderText,
   runDrill,
+  stopRunningHooks,
   summarize
 };
