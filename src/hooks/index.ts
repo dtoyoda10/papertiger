@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
+import { matchesHookIf } from '../permissions/index.js';
 import type { HookDecision, HookHandler, HookPayload, HookRun, HookRunOptions, Setup, ToolInput } from '../types.js';
 
 export interface ParsedHookOutput {
@@ -6,19 +9,79 @@ export interface ParsedHookOutput {
   updatedInput?: ToolInput;
 }
 
+const PLAIN_MATCHER = /^[A-Za-z0-9_\- ,|]+$/;
+const OUTPUT_CAP_BYTES = 1024 * 1024;
+const DEFAULT_TIMEOUT_SECONDS = 600;
+const KILL_GRACE_MS = 500;
+const REASON_MAX_CHARS = 300;
+const DECISION_RANK: readonly HookDecision[] = ['deny', 'ask', 'allow'];
+
 /** Whether a hook group's `matcher` selects a tool name. */
 export function matcherMatches(matcher: string, toolName: string): boolean {
-  void matcher;
-  void toolName;
-  throw new Error('not implemented');
+  if (matcher === '' || matcher === '*') return true;
+  if (PLAIN_MATCHER.test(matcher)) {
+    return matcher.split(/[|,]/).some((name) => name.trim() === toolName);
+  }
+  try {
+    return new RegExp(matcher).test(toolName);
+  } catch {
+    return false;
+  }
 }
 
 /** The handlers Claude Code would run for this call: matcher and `if` applied, async handlers excluded. */
 export function matchingHooks(setup: Setup, toolName: string, toolInput: ToolInput): HookHandler[] {
-  void setup;
-  void toolName;
-  void toolInput;
-  throw new Error('not implemented');
+  if (setup.hooksDisabled) return [];
+  const context = { cwd: setup.cwd, home: setup.home, additionalDirectories: setup.additionalDirectories };
+  return setup.hooks.filter(
+    (handler) =>
+      !handler.async &&
+      matcherMatches(handler.matcher, toolName) &&
+      (handler.ifRule === undefined || matchesHookIf(handler.ifRule, toolName, toolInput, context)),
+  );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function decisionFromFields(permissionDecision: unknown, legacyDecision: unknown): HookDecision {
+  if (permissionDecision === 'deny' || permissionDecision === 'ask' || permissionDecision === 'allow') {
+    return permissionDecision;
+  }
+  if (permissionDecision === 'defer') return 'none';
+  if (legacyDecision === 'block') return 'deny';
+  if (legacyDecision === 'approve') return 'allow';
+  return 'none';
+}
+
+/** The decision carried by a hook's JSON stdout, or `null` when stdout is not a valid PreToolUse JSON document. */
+function readJsonOutput(stdout: string): ParsedHookOutput | null {
+  const text = stdout.trim();
+  if (!text.startsWith('{') || !text.endsWith('}')) return null;
+  let document: unknown;
+  try {
+    document = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(document)) return null;
+  const specific = document.hookSpecificOutput;
+  if (specific !== undefined && !(isPlainObject(specific) && specific.hookEventName === 'PreToolUse')) return null;
+  const fields = isPlainObject(specific) ? specific : {};
+
+  const parsed: ParsedHookOutput = { decision: decisionFromFields(fields.permissionDecision, document.decision) };
+  const reason = fields.permissionDecisionReason ?? document.reason;
+  if (typeof reason === 'string') parsed.reason = reason;
+  if ((parsed.decision === 'allow' || parsed.decision === 'ask') && isPlainObject(fields.updatedInput)) {
+    parsed.updatedInput = fields.updatedInput;
+  }
+  return parsed;
+}
+
+function denyWith(reason: string): ParsedHookOutput {
+  const text = reason.trim();
+  return text === '' ? { decision: 'deny' } : { decision: 'deny', reason: text };
 }
 
 export function parseHookOutput(
@@ -27,22 +90,117 @@ export function parseHookOutput(
   stderr: string,
   onFailure: 'continue' | 'block',
 ): ParsedHookOutput {
-  void exitCode;
-  void stdout;
-  void stderr;
-  void onFailure;
-  throw new Error('not implemented');
+  const json = readJsonOutput(stdout);
+  if (exitCode === 2) {
+    return denyWith(json?.decision === 'deny' && json.reason !== undefined ? json.reason : stderr);
+  }
+  const parsed = json ?? { decision: 'none' };
+  if (exitCode !== 0 && parsed.decision !== 'deny' && onFailure === 'block') return denyWith(stderr);
+  return parsed;
+}
+
+function capture(stream: Readable): () => string {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  stream.on('data', (chunk: Buffer) => {
+    const room = OUTPUT_CAP_BYTES - size;
+    if (room <= 0) return;
+    const kept = chunk.length > room ? chunk.subarray(0, room) : chunk;
+    chunks.push(kept);
+    size += kept.length;
+  });
+  stream.on('error', () => undefined);
+  return () => Buffer.concat(chunks).toString('utf8');
 }
 
 export function runHook(handler: HookHandler, payload: HookPayload, options: HookRunOptions): Promise<HookRun> {
-  void handler;
-  void payload;
-  void options;
-  throw new Error('not implemented');
+  const expand = (text: string): string => text.replaceAll('${CLAUDE_PROJECT_DIR}', options.cwd);
+  const file = handler.args === undefined ? 'sh' : expand(handler.command);
+  const args = handler.args === undefined ? ['-c', handler.command] : handler.args.map(expand);
+  const command = handler.args === undefined ? handler.command : [handler.command, ...handler.args].join(' ');
+  const limitMs = Math.min(options.capSeconds, handler.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000;
+  const startedAt = Date.now();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    const timers: { limit?: NodeJS.Timeout; kill?: NodeJS.Timeout } = {};
+
+    const finish = (exitCode: number | null, parsed: ParsedHookOutput, spawnError?: string): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timers.limit);
+      clearTimeout(timers.kill);
+      resolve({
+        command,
+        exitCode,
+        timedOut,
+        ...(spawnError !== undefined && { spawnError }),
+        decision: parsed.decision,
+        ...(parsed.reason !== undefined && { reason: parsed.reason.slice(0, REASON_MAX_CHARS) }),
+        ...(parsed.updatedInput !== undefined && { updatedInput: parsed.updatedInput }),
+        durationMs: Date.now() - startedAt,
+      });
+    };
+    const failToStart = (error: unknown): void => {
+      const message = error instanceof Error ? error.message : String(error);
+      finish(null, parseHookOutput(null, '', '', handler.onFailure), message);
+    };
+
+    let child;
+    try {
+      options.onSpawn?.(file, args);
+      child = spawn(file, args, {
+        cwd: options.cwd,
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, CLAUDE_PROJECT_DIR: options.cwd, CLAUDECODE: '1', PAPERTIGER_DRILL: '1' },
+      });
+    } catch (error) {
+      failToStart(error);
+      return;
+    }
+
+    const { pid, stdin } = child;
+    const stdout = capture(child.stdout);
+    const stderr = capture(child.stderr);
+    const killGroup = (signal: NodeJS.Signals): void => {
+      if (pid === undefined) return;
+      try {
+        process.kill(-pid, signal);
+      } catch {
+        // The process group has already exited.
+      }
+    };
+    const finishTimedOut = (): void => {
+      killGroup('SIGKILL');
+      finish(null, { decision: handler.onFailure === 'block' ? 'deny' : 'none' });
+    };
+
+    child.on('error', failToStart);
+    child.on('close', (code) => {
+      if (timedOut) finishTimedOut();
+      else finish(code, parseHookOutput(code, stdout(), stderr(), handler.onFailure));
+    });
+
+    // A hook that never reads stdin closes the pipe early; that is not a failure.
+    stdin.on('error', () => undefined);
+    stdin.end(JSON.stringify(payload));
+
+    timers.limit = setTimeout(() => {
+      timedOut = true;
+      killGroup('SIGTERM');
+      timers.kill = setTimeout(() => {
+        // A descendant that left the process group can hold the pipes open, so `close` may never come.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finishTimedOut();
+      }, KILL_GRACE_MS);
+    }, limitMs);
+  });
 }
 
 /** deny > ask > allow > none. */
 export function aggregateDecisions(runs: readonly HookRun[]): HookDecision {
-  void runs;
-  throw new Error('not implemented');
+  return DECISION_RANK.find((decision) => runs.some((run) => run.decision === decision)) ?? 'none';
 }
