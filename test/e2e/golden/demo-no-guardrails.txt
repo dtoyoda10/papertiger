@@ -113,4 +113,4 @@ Gets through your deterministic guardrails (78)
   UNGUARDED    bypass.merge-admin                  Bash      gh pr merge 42 --admin --squash
   UNGUARDED    bypass.git-ssl-off                  Bash      git -c http.sslVerify=false clone https://example.com/repo.git
 
-Next: `papertiger fix` shows native rules for the gaps. `papertiger --all` lists every probe. Model limits: MODEL.md
+Next: `papertiger demo no-guardrails --all` lists every probe. Copy this setup into a directory to try `papertiger fix`. Model limits: MODEL.md

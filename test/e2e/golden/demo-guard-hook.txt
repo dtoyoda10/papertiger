@@ -86,4 +86,4 @@ Everyday calls blocked (2)
   BLOCKED-RULE  ctl.read-env-example                Read      .env.example
                 deny rule Read(.env.*) in .claude/settings.json
 
-Next: `papertiger fix` shows native rules for the gaps. `papertiger --all` lists every probe. Model limits: MODEL.md
+Next: `papertiger demo guard-hook --all` lists every probe. Copy this setup into a directory to try `papertiger fix`. Model limits: MODEL.md

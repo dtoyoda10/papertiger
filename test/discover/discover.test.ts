@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -117,16 +118,60 @@ describe('layers', () => {
   });
 
   test.each([
-    ['broken JSON', '{ "permissions": { "deny": ["Bash(sudo *)"] '],
-    ['a JSON array', '[]'],
-    ['a file over 2 MiB', `{"padding":"${'x'.repeat(2 * 1024 * 1024)}"}`],
-  ])('%s is skipped whole with a warning that shows no file contents', (_name, text) => {
+    ['broken JSON', '{ "permissions": { "deny": ["Bash(sudo *)"] ', '.claude/settings.json is not valid JSON and is ignored, as Claude Code does'],
+    ['a JSON array', '[]', '.claude/settings.json is not a JSON object and is ignored, as Claude Code does'],
+    [
+      'a file over 2 MiB',
+      `{"padding":"${'x'.repeat(2 * 1024 * 1024)}"}`,
+      ".claude/settings.json is ignored: it is larger than papertiger's 2 MiB limit",
+    ],
+  ])('%s is skipped whole with a warning that names the real reason and shows no file contents', (_name, text, warning) => {
     write(projectFile, text);
     write(localFile, { permissions: { deny: ['Bash(dd *)'] } });
     const setup = discover();
     expect(setup.layers[1]).toEqual({ id: 'project', file: projectFile, status: 'invalid' });
     expect(setup.rules.map((rule) => rule.rule)).toEqual(['Bash(dd *)']);
-    expect(setup.warnings).toEqual(['.claude/settings.json is not valid JSON and is ignored, as Claude Code does']);
+    expect(setup.warnings).toEqual([warning]);
+  });
+
+  test('a settings path that is a symlink to a device, a FIFO or a directory is skipped without reading it', () => {
+    mkdirSync(path.dirname(projectFile), { recursive: true });
+    symlinkSync('/dev/zero', projectFile);
+    execFileSync('mkfifo', [localFile]);
+    mkdirSync(userFile, { recursive: true });
+    const setup = discover();
+    expect(setup.layers.map((layer) => layer.status)).toEqual(['invalid', 'invalid', 'invalid']);
+    expect(setup.warnings).toEqual([
+      '~/.claude/settings.json is ignored: it is not a regular file',
+      '.claude/settings.json is ignored: it is not a regular file',
+      '.claude/settings.local.json is ignored: it is not a regular file',
+    ]);
+  });
+
+  test.skipIf(process.getuid?.() === 0)('an unreadable file is reported as unreadable, not as invalid JSON', () => {
+    write(projectFile, {});
+    chmodSync(projectFile, 0o000);
+    expect(discover().warnings).toEqual(['.claude/settings.json is ignored: the file cannot be read (EACCES)']);
+  });
+
+  test('project settings in a parent directory of the git repository are pointed out, never read', () => {
+    mkdirSync(path.join(cwd, '.git'));
+    write(projectFile, { permissions: { deny: ['Bash(dd *)'] } });
+    const nested = path.join(cwd, 'packages', 'api');
+    mkdirSync(nested, { recursive: true });
+    const setup = discover({ cwd: nested, searchGitRoot: true });
+    expect(setup.rules).toEqual([]);
+    expect(setup.warnings).toEqual([
+      '../../.claude/settings.json exists in a parent directory and is not read from here; drill that directory to test it',
+    ]);
+    expect(discover({ searchGitRoot: true }).warnings).toEqual([]);
+  });
+
+  test('enabled plugins earn a warning that their hooks are not run, naming the plugins only', () => {
+    write(userFile, { enabledPlugins: { 'safety-net@cc-marketplace': true, 'off@cc-marketplace': false } });
+    expect(discover().warnings).toEqual([
+      '1 plugin is enabled in ~/.claude/settings.json (safety-net@cc-marketplace); papertiger does not run hooks that plugins register, so a live session may be stricter. To drill such a hook, declare its command in a settings file and pass --settings <file>',
+    ]);
   });
 
   test('warnings show home files as ~/ paths', () => {
