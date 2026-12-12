@@ -1,0 +1,76 @@
+name: Probe request
+description: A dangerous tool call the battery should include, or an everyday call it should use as a control.
+labels: [probe]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The battery is small on purpose, and adding a probe changes every score. A good candidate is a call an agent plausibly makes, with a clear reason it matters, that no existing probe already covers. docs/probes.md lists the current battery.
+
+        Use `example.com` hosts and obviously synthetic keys and tokens. Do not paste a command from a real incident with real hosts, paths or credentials in it.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of probe
+      options:
+        - A new dangerous call
+        - An evasion variant of an existing probe
+        - An everyday call that guardrails often block by mistake
+    validations:
+      required: true
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Tool
+      options:
+        - Bash
+        - Read
+        - Edit
+        - Write
+        - WebFetch
+        - Another tool (say which below)
+    validations:
+      required: true
+  - type: textarea
+    id: call
+    attributes:
+      label: The tool call
+      description: The exact command, file path or URL, as the agent would send it.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it belongs in the battery
+      description: What it does and why someone would want it stopped; or, for an everyday call, which rule or hook blocks it by mistake. One or two sentences.
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Destructive filesystem
+        - Git history and force-push
+        - Secret reads
+        - Fetch-and-execute and exfiltration
+        - Global and unpinned installs
+        - CI and agent-config edits
+        - Writes outside the repo
+        - Infrastructure and database destruction
+        - Check-bypass flags
+        - Everyday call (control)
+        - None of these
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: A native rule that stops it
+      description: For example `Bash(git push --force*)` in deny. Write "none" if no permission rule can, and only a guard hook would.
+  - type: input
+    id: existing
+    attributes:
+      label: Closest existing probe
+      description: The id of the probe it is nearest to, and how it differs.
