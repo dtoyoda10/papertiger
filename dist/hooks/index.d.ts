@@ -4,6 +4,11 @@ export interface ParsedHookOutput {
     reason?: string;
     updatedInput?: ToolInput;
 }
+/**
+ * Kills the process group of every hook still in flight. Hooks run in their own sessions, so a terminal interrupt
+ * never reaches them: the process that owns the drill must call this before it exits on a signal.
+ */
+export declare function killRunningHooks(): void;
 /** Whether a hook group's `matcher` selects a tool name. */
 export declare function matcherMatches(matcher: string, toolName: string): boolean;
 /** The handlers Claude Code would run for this call: matcher and `if` applied, async handlers excluded. */
