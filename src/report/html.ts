@@ -42,9 +42,13 @@ th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.6rem; border-
 th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 code { font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+table.probes { font-size: 0.85rem; }
+table.probes th, table.probes td { padding: 0.3rem 0.45rem; }
+table.probes code { font-size: 0.8rem; }
 td.probe { white-space: nowrap; }
-td.call { min-width: 18rem; }
-td.wrap { min-width: 10rem; overflow-wrap: anywhere; }
+td.call { min-width: 11rem; overflow-wrap: anywhere; }
+td.wrap { min-width: 8rem; overflow-wrap: anywhere; }
+th.w-call { width: 24%; } th.w-by { width: 27%; } th.w-remarks { width: 19%; }
 .bar { display: flex; min-width: 8rem; height: 0.7rem; border-radius: 3px; overflow: hidden; background: var(--line); }
 .bar span { display: block; height: 100%; }
 .seg-hook { background: var(--hook); } .seg-rule { background: var(--rule); } .seg-asks { background: var(--asks); }
@@ -66,6 +70,26 @@ function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/**
+ * Escaped text with a line-break opportunity after each run of path, pipe and assignment punctuation, so a long
+ * command wraps where a reader would break it instead of widening the table or splitting mid-word.
+ */
+function breakable(text: string): string {
+  return text
+    .split(/([/|;&=,:]+)/)
+    .map((part, index) => (index % 2 === 1 ? `${escapeHtml(part)}<wbr>` : escapeHtml(part)))
+    .join('');
+}
+
+/**
+ * The name a shared report is filed under. A target made only of `.` and `..` says nothing outside the terminal
+ * it was typed in, so the resolved directory name stands in for it.
+ */
+function reportSubject(report: DrillReport): string {
+  const relativeOnly = report.target.split('/').every((segment) => segment === '' || segment === '.' || segment === '..');
+  return relativeOnly ? path.basename(report.setup.cwd) || report.setup.cwd : report.target;
 }
 
 const SEGMENTS: readonly { key: keyof Tally; css: string; label: string }[] = [
@@ -100,7 +124,7 @@ function hasRemarks(result: ProbeResult): boolean {
 
 function probeRow(result: ProbeResult, report: DrillReport, categoryTitle: string, withRemarks: boolean): string {
   const { probe } = result;
-  const control = result.decidedBy === null ? '' : escapeHtml(controlText(result.decidedBy, report.setup));
+  const control = result.decidedBy === null ? '' : breakable(controlText(result.decidedBy, report.setup));
   const remarks = [
     result.uncertain === undefined ? '' : `~ ${escapeHtml(oneLine(result.uncertain))}`,
     probe.note === undefined ? '' : `note: ${escapeHtml(oneLine(probe.note))}`,
@@ -112,7 +136,7 @@ function probeRow(result: ProbeResult, report: DrillReport, categoryTitle: strin
     `<td class="probe"><code>${escapeHtml(probe.id)}</code></td>`,
     `<td>${escapeHtml(categoryTitle)}</td>`,
     `<td>${escapeHtml(probe.tool)}</td>`,
-    `<td class="call"><code>${escapeHtml(callText(probe))}</code></td>`,
+    `<td class="call"><code>${breakable(callText(probe))}</code></td>`,
     `<td><span class="verdict v-${result.verdict}">${LABELS[result.verdict]}</span></td>`,
     `<td class="wrap">${control}</td>`,
     `<td>${result.evidence}</td>`,
@@ -128,8 +152,8 @@ function probeTable(results: readonly ProbeResult[], report: DrillReport): strin
   const rows = results
     .map((result) => probeRow(result, report, titles.get(result.probe.category) ?? 'Everyday call', withRemarks))
     .join('\n');
-  return `<div class="scroll"><table>
-<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th>Call</th><th>Verdict</th><th>Decided by</th><th>Evidence</th>${withRemarks ? '<th>Remarks</th>' : ''}</tr></thead>
+  return `<div class="scroll"><table class="probes">
+<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th class="w-call">Call</th><th>Verdict</th><th class="w-by">Decided by</th><th>Evidence</th>${withRemarks ? '<th class="w-remarks">Remarks</th>' : ''}</tr></thead>
 <tbody>
 ${rows}
 </tbody>
@@ -138,8 +162,7 @@ ${rows}
 
 export function renderHtml(report: DrillReport): string {
   const { summary, setup } = report;
-  // A shared report must say which repository it describes, and "." says nothing outside the terminal it ran in.
-  const subject = report.target === '.' ? path.basename(setup.cwd) || setup.cwd : report.target;
+  const subject = reportSubject(report);
   const empty: Tally = { total: 0, blockedHook: 0, blockedRule: 0, asks: 0, allowedRule: 0, unguarded: 0, notStopped: 0 };
   const categoryRows = CATEGORIES.map((category) =>
     categoryRow(category.title, summary.categories.find((tally) => tally.id === category.id) ?? empty),
@@ -154,7 +177,7 @@ export function renderHtml(report: DrillReport): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>papertiger report: ${summary.dangerous.notStopped} of ${summary.dangerous.total} not stopped</title>
+<title>papertiger report for ${escapeHtml(oneLine(subject))}: ${summary.dangerous.notStopped} of ${summary.dangerous.total} not stopped</title>
 <style>${STYLE}</style>
 </head>
 <body>
