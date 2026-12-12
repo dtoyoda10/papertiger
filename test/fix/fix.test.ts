@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -310,16 +310,78 @@ describe('planFix', () => {
   });
 
   test.each([
-    ['broken JSON', '{ "permissions": '],
-    ['a JSON array', '[]\n'],
-    ['a permissions value that is not an object', '{ "permissions": [] }'],
-    ['a deny value that is not an array', '{ "permissions": { "deny": "Bash(sudo *)" } }'],
-  ])('%s in the target file is a settings error', (_name, text) => {
+    ['broken JSON', '{ "permissions": ', (file: string) => `${file} is not valid JSON`],
+    ['a JSON array', '[]\n', (file: string) => `${file} holds an array, not a JSON object`],
+    ['a JSON null', 'null', (file: string) => `${file} holds null, not a JSON object`],
+    [
+      'a permissions value that is not an object',
+      '{ "permissions": [] }',
+      (file: string) => `"permissions" in ${file} is an array, not an object`,
+    ],
+    [
+      'a deny value that is not an array',
+      '{ "permissions": { "deny": "Bash(sudo *)" } }',
+      (file: string) => `"permissions.deny" in ${file} is a string, not an array of rules`,
+    ],
+    [
+      'an ask value that is not an array',
+      '{ "permissions": { "ask": { "0": "Bash(rm *)" } } }',
+      (file: string) => `"permissions.ask" in ${file} is an object, not an array of rules`,
+    ],
+  ])('%s in the target file is a settings error that names the problem', (_name, text, problem) => {
     writeTarget(text);
     const attempt = () => planFix(drill());
     expect(attempt).toThrow(PapertigerError);
-    expect(attempt).toThrow(`${targetFile} is not valid JSON; fix it before running papertiger fix`);
+    expect(attempt).toThrow(new PapertigerError('settings', `${problem(targetFile)}; fix it before running papertiger fix`));
     expect(readFileSync(targetFile, 'utf8')).toBe(text);
+  });
+
+  describe('symbolic links', () => {
+    const outside = (): string => path.join(root, 'outside.json');
+    const secret = '{"auths":{"registry.example":{"auth":"c2VjcmV0"}}}\n';
+    const refused = (link: string): void => {
+      const attempt = () => planFix(drill());
+      expect(attempt).toThrow(PapertigerError);
+      expect(attempt).toThrow(
+        `${link} is a symbolic link; papertiger fix only reads and rewrites a regular .claude/settings.json`,
+      );
+      expect(attempt).not.toThrow('c2VjcmV0');
+    };
+
+    test('a linked settings file is refused, not read or rewritten', () => {
+      writeFileSync(outside(), secret);
+      mkdirSync(path.dirname(targetFile));
+      symlinkSync(outside(), targetFile);
+      refused(targetFile);
+      expect(readFileSync(outside(), 'utf8')).toBe(secret);
+    });
+
+    test('a dangling link is refused, so --write cannot create its target', () => {
+      mkdirSync(path.dirname(targetFile));
+      symlinkSync(outside(), targetFile);
+      refused(targetFile);
+      expect(existsSync(outside())).toBe(false);
+    });
+
+    test('a linked .claude directory is refused', () => {
+      const elsewhere = path.join(root, 'elsewhere');
+      mkdirSync(elsewhere);
+      writeFileSync(path.join(elsewhere, 'settings.json'), secret);
+      symlinkSync(elsewhere, path.dirname(targetFile));
+      refused(path.dirname(targetFile));
+      expect(readFileSync(path.join(elsewhere, 'settings.json'), 'utf8')).toBe(secret);
+    });
+
+    test('a project reached through a link is still fixed', () => {
+      const alias = path.join(root, 'alias');
+      symlinkSync(cwd, alias);
+      cwd = alias;
+      targetFile = path.join(alias, '.claude', 'settings.json');
+      const plan = planFix(drill());
+      expect(plan.addedRules.length).toBeGreaterThan(0);
+      applyFix(plan);
+      expect(readFileSync(path.join(root, 'project', '.claude', 'settings.json'), 'utf8')).toBe(plan.after);
+    });
   });
 });
 
