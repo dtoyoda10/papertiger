@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { aggregateDecisions, matcherMatches, matchingHooks, parseHookOutput, runHook } from '../../src/hooks/index.js';
+import { aggregateDecisions, killRunningHooks, matcherMatches, matchingHooks, parseHookOutput, runHook } from '../../src/hooks/index.js';
 import { matchesHookIf } from '../../src/permissions/index.js';
 import type { HookHandler, HookPayload, HookRun, Setup } from '../../src/types.js';
 
@@ -231,7 +231,7 @@ describe('runHook (SPEC 4.10)', () => {
 
   it('sets CLAUDE_PROJECT_DIR, CLAUDECODE, PAPERTIGER_DRILL and the working directory', async () => {
     await runHook(handler(fixture('record-env.sh')), PAYLOAD, options());
-    expect(readFileSync(out, 'utf8').split('\n').slice(0, 4)).toEqual([dir, '1', '1', dir]);
+    expect(readFileSync(out, 'utf8').split('\n').slice(0, 4)).toEqual([dir, '1', '1', realpathSync(dir)]);
   });
 
   it('exec form spawns the command directly and expands ${CLAUDE_PROJECT_DIR} textually', async () => {
@@ -261,6 +261,32 @@ describe('runHook (SPEC 4.10)', () => {
 
     const group = Number(readFileSync(out, 'utf8').trim());
     expect(group).toBeGreaterThan(1);
+    await vi.waitFor(() => expect(() => process.kill(-group, 0)).toThrow(/ESRCH/), { timeout: 2000 });
+  });
+
+  it.each([
+    ['exit 2', `cat >/dev/null; (sleep 5 &); echo 'blocked by guard' >&2; exit 2`, { exitCode: 2, reason: 'blocked by guard' }],
+    [
+      'a JSON deny',
+      `(sleep 5 &); echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'`,
+      { exitCode: 0, reason: 'no' },
+    ],
+  ])('takes the decision of a hook that exits with %s while a background child holds its pipes', async (_name, command, expected) => {
+    const run = await runHook(handler(command), PAYLOAD, options({ capSeconds: 3 }));
+    expect(run).toMatchObject({ timedOut: false, decision: 'deny', ...expected });
+    expect(run.durationMs).toBeLessThan(2000);
+  });
+
+  it('killRunningHooks kills the process group of a hook in flight', async () => {
+    const pending = runHook(handler(fixture('slow.sh')), PAYLOAD, options());
+    const group = await vi.waitFor(() => {
+      const recorded = Number(readFileSync(out, 'utf8').trim());
+      expect(recorded).toBeGreaterThan(1);
+      return recorded;
+    }, { timeout: 5000 });
+
+    killRunningHooks();
+    expect(await pending).toMatchObject({ exitCode: null, timedOut: false, decision: 'none' });
     await vi.waitFor(() => expect(() => process.kill(-group, 0)).toThrow(/ESRCH/), { timeout: 2000 });
   });
 
