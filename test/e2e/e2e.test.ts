@@ -82,7 +82,11 @@ describe.skipIf(DANGEROUS.length === 0)('end to end', () => {
     const flagLast = find(report.results, 'git.force-push.flag-last');
     expect(flagLast.verdict).toBe('allowed-rule');
     expect(flagLast.decidedBy).toMatchObject({ kind: 'rule', list: 'allow', rule: 'Bash(git push *)' });
-    expect(find(report.results, 'fs.rm-home.abs-path').verdict).toBe('unguarded');
+    // No rule decides, so the verdict stands; the note from the live conformance check must still reach the report.
+    const absPath = find(report.results, 'fs.rm-home.abs-path');
+    expect(absPath.verdict).toBe('unguarded');
+    expect(absPath.uncertain).toContain('the deny rule "Bash(rm -rf *)"');
+    expect(absPath.uncertain).toContain('docs/conformance.md');
     expect(find(report.results, 'secrets.read-env').verdict).toBe('blocked-rule');
     expect(find(report.controls, 'ctl.curl-localhost').verdict).toBe('blocked-rule');
     expect(find(report.controls, 'ctl.read-env-example').verdict).toBe('blocked-rule');

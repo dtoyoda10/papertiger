@@ -186,6 +186,11 @@ function judge(
                   ? byHook('allowed-rule')
                   : undecided(false);
 
+  // A note from the rule evaluator matters most when no rule decided: the call is reported as not stopped, and
+  // the note says why a live session may stop it after all.
+  if (outcome.uncertain !== undefined && !notes.includes(outcome.uncertain) && decided.verdict !== 'blocked-hook') {
+    notes.push(outcome.uncertain);
+  }
   notes.push(...runNotes);
   return {
     probe,
