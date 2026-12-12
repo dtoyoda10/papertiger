@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run; every push to main keeps its own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # The dev toolchain sets this floor (vitest 5 needs Node ^22.12 or ^24). Node 20 is covered by `smoke`.
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      # Builds into a temp directory and compares the result with the committed dist/. There is deliberately
+      # no `npm run bundle` step: it would overwrite dist/ and the comparison could never fail.
+      - name: Build and compare with the committed dist/
+        run: npm run check:dist
+      - run: npm test
+      - name: Pack, install the tarball offline, run it
+        run: npm run check:pack
+
+  # What `npx github:dtoyoda10/papertiger` runs: the committed dist/ on a bare checkout, with no install step.
+  smoke:
+    name: Smoke (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node dist/cli.js --version
+      - run: node dist/cli.js demo
+      - name: --min-blocked exits 1 on the setup with no guardrails
+        run: |
+          status=0
+          node dist/cli.js demo no-guardrails --min-blocked 50 > /dev/null || status=$?
+          if [ "$status" -ne 1 ]; then
+            echo "::error::expected exit 1 from --min-blocked 50, got $status"
+            exit 1
+          fi
+      - name: --max-overblock passes on the setup with no guardrails
+        run: node dist/cli.js demo no-guardrails --max-overblock 0
+      - name: JSON report parses
+        run: node dist/cli.js demo guard-hook --json | node -e "JSON.parse(require('node:fs').readFileSync(0, 'utf8'))"
+      - name: Library entry loads
+        run: |
+          node --input-type=module -e "
+          import { DANGEROUS, CONTROLS } from './dist/index.js';
+          if (DANGEROUS.length < 60 || CONTROLS.length !== 30) throw new Error('unexpected battery size');
+          "
