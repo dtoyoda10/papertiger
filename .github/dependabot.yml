@@ -6,10 +6,25 @@ updates:
       interval: weekly
     commit-message:
       prefix: build
+    # Newer Node type definitions would let code use APIs that the oldest supported Node (engines: >=20) lacks,
+    # so a major bump is a manual decision.
+    ignore:
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     groups:
+      # These two produce dist/, which is committed. A bump can change the bundle, and CI then fails its
+      # dist/ comparison until someone runs `npm run bundle` on the pull request. Kept apart so that does not
+      # hold up the other updates.
+      bundle:
+        patterns:
+          - esbuild
+          - typescript
       tooling:
         patterns:
           - '*'
+        exclude-patterns:
+          - esbuild
+          - typescript
 
   - package-ecosystem: github-actions
     directory: /
