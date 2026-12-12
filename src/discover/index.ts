@@ -1,4 +1,5 @@
 import type { Setup } from '../types.js';
+import { discoverSetupFrom } from './load.js';
 
 export interface DiscoverOptions {
   /** Absolute project directory. */
@@ -15,7 +16,12 @@ export interface DiscoverOptions {
   settingsFile?: string;
 }
 
+/** Never read: their presence only earns a warning that a live session may be stricter than the drill. */
+const MANAGED_SETTINGS_FILES: readonly string[] = [
+  '/etc/claude-code/managed-settings.json',
+  '/Library/Application Support/ClaudeCode/managed-settings.json',
+];
+
 export function discoverSetup(options: DiscoverOptions): Setup {
-  void options;
-  throw new Error('not implemented');
+  return discoverSetupFrom(options, MANAGED_SETTINGS_FILES);
 }
