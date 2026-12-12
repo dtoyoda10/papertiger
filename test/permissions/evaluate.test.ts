@@ -61,6 +61,55 @@ describe('Bash pattern table (SPEC 4.4, REF B.3)', () => {
   });
 });
 
+describe('wildcard cost (a rule is untrusted input under --no-exec)', () => {
+  const stars = '*'.repeat(30);
+  const spread = '*a'.repeat(30);
+  const long = `echo ${'a'.repeat(9_000)}`;
+
+  it('a run of stars means the same as one star', () => {
+    expect(bash('git push origin main', [deny(`Bash(git ${stars} main)`)]).decision).toBe('deny');
+    expect(bash('git push origin main', [deny(`Bash(${stars})`)]).decision).toBe('deny');
+    expect(bash('git push origin main', [deny(`Bash(${stars}#never)`)]).decision).toBe('none');
+    expect(bash('a*b', [deny('Bash(a*b)')]).decision).toBe('deny');
+    expect(bash('', [deny('Bash(**x)')]).decision).toBe('none');
+  });
+
+  it('rules with many stars are judged in linear time', () => {
+    const rules = [deny(`Bash(${stars}#never)`), ask(`Bash(${spread}#never)`), allow(`Bash(${spread}#never)`)];
+    const started = performance.now();
+    for (let round = 0; round < 20; round++) {
+      expect(bash(long, rules).decision).toBe('none');
+      expect(bash(`${long} && ${long} | ${long}`, rules).decision).toBe('none');
+      expect(decide('Skill', { skill: 'a'.repeat(5_000) }, [deny(`Skill(${spread}#never)`)])).toBe('none');
+      expect(matchesHookIf(`Bash(${spread}#never)`, 'Bash', { command: long }, context)).toBe(false);
+      expect(
+        decide('WebFetch', { url: `https://${'a'.repeat(60)}.example.com/` }, [
+          deny(`WebFetch(domain:${spread}z.example.com)`),
+          deny(`WebFetch(domain:${stars}z.example.com)`),
+        ]),
+      ).toBe('none');
+    }
+    // The budget is generous on purpose: a backtracking matcher needs minutes, a loaded CI runner must not fail.
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it('path rules with many stars are judged in polynomial time', () => {
+    const rules = [
+      deny(`Read(/${'**?'.repeat(30)}z)`),
+      ask(`Edit(${'*a'.repeat(30)}/**/${'**?'.repeat(30)}z)`),
+      allow(`Read(~/${'**a'.repeat(30)}/**)`),
+    ];
+    const file = `${'a'.repeat(120)}/${'a'.repeat(120)}`;
+    const started = performance.now();
+    for (const tool of ['Read', 'Edit'] as const) {
+      expect(decide(tool, { file_path: file }, rules)).toBe('none');
+      expect(decide(tool, { file_path: `~/${file}` }, rules)).toBe(tool === 'Read' ? 'allow' : 'none');
+    }
+    expect(bash(`cat ${file} > ${file}`, rules).decision).toBe('none');
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
 describe('Bash documented matches and non-matches (SPEC 4.4, REF B.3)', () => {
   it.each<[RuleList, string, string, boolean]>([
     ['deny', 'Bash(curl *)', '/usr/bin/curl https://example.com', false],
@@ -245,6 +294,21 @@ describe('path rules (SPEC 4.5, REF B.4)', () => {
     expect(decide('Edit', { file_path: `${CWD}/${file}` }, [rule(list, text)])).toBe(matched ? list : 'none');
   });
 
+  it.each<[RuleList, string, string, boolean]>([
+    ['deny', 'Read(../secrets/**)', '/work/secrets/key', true],
+    ['ask', 'Read(../secrets/**)', '/work/secrets/key', true],
+    ['allow', 'Read(../secrets/**)', '/work/secrets/key', true],
+    ['deny', 'Read(../app/.env)', `${CWD}/.env`, true],
+    ['deny', 'Read(./../secrets/**)', '/work/secrets/key', true],
+    ['deny', 'Read(src/../.env)', `${CWD}/.env`, true],
+    ['deny', 'Read(..)', '/work/other/file', true],
+    ['deny', 'Read(../secrets/**)', `${CWD}/secrets/key`, false],
+    ['allow', 'Read(../secrets/**)', `${CWD}/secrets/key`, false],
+    ['deny', 'Read(../secrets/**)', `${CWD}/vendor/secrets/key`, false],
+  ])('a `..` segment resolves against cwd in every list: %s %s vs %s -> %s', (list, text, file, matched) => {
+    expect(decide('Read', { file_path: file }, [rule(list, text)])).toBe(matched ? list : 'none');
+  });
+
   it.each<[string, string, boolean]>([
     ['Read(secrets)', 'secrets/deep/key.txt', true],
     ['Read(secrets/)', 'secrets/key.txt', true],
@@ -373,6 +437,14 @@ describe('WebFetch domains (SPEC 4.6, REF B.5)', () => {
     ['WebFetch(domain:api-*.example.com)', 'https://api-eu.west.example.com/', false],
     ['WebFetch', 'https://example.com/', true],
     ['WebFetch(*)', 'https://example.com/', true],
+    ['WebFetch(domain:api-*.example.com)', 'https://api-.example.com/', true],
+    ['WebFetch(domain:*-eu.*.com)', 'https://api-eu.example.com/', true],
+    ['WebFetch(domain:*.example.*)', 'https://a.b.example.org/', true],
+    ['WebFetch(domain:*.example.*)', 'https://example.org/', false],
+    ['WebFetch(domain:*.example.com)', 'https://.example.com/', false],
+    ['WebFetch(domain:**.example.com)', 'https://api.example.com/', true],
+    ['WebFetch(domain:**.example.com)', 'https://a.b.example.com/', false],
+    ['WebFetch(domain:a*c.com)', 'https://a.c.com/', false],
     ['WebFetch(domain:example.com)', 'not a url', false],
     ['WebFetch(example.com)', 'https://example.com/', false],
     ['WebFetch(https://example.com/*)', 'https://example.com/a', false],
@@ -445,21 +517,19 @@ describe('matchesHookIf (SPEC 4.8, REF D.2)', () => {
 });
 
 describe('lintRules (SPEC 4.3)', () => {
-  const file = FILES.project;
-
   it.each<[SourcedRule, string]>([
-    [deny('Bash(git push'), `rule "Bash(git push" in ${file} is malformed and is skipped`],
-    [deny('Bash(a) trailing'), `rule "Bash(a) trailing" in ${file} is malformed and is skipped`],
-    [deny('9Tool'), `rule "9Tool" in ${file} is malformed and is skipped`],
-    [deny('WebFetch(example.com)'), `rule "WebFetch(example.com)" in ${file} is malformed and is skipped`],
+    [deny('Bash(git push'), `rule "Bash(git push" in the project settings is malformed and is skipped`],
+    [deny('Bash(a) trailing'), `rule "Bash(a) trailing" in the project settings is malformed and is skipped`],
+    [deny('9Tool'), `rule "9Tool" in the project settings is malformed and is skipped`],
+    [deny('WebFetch(example.com)'), `rule "WebFetch(example.com)" in the project settings is malformed and is skipped`],
     [allow('*'), 'allow rule "*" is an unanchored tool-name glob and approves nothing'],
     [allow('mcp__*'), 'allow rule "mcp__*" is an unanchored tool-name glob and approves nothing'],
     [
       deny('Write(/secrets/**)'),
-      `rule "Write(/secrets/**)" in ${file} never matches: only Edit(path) and Read(path) carry paths`,
+      `rule "Write(/secrets/**)" in the project settings never matches: only Edit(path) and Read(path) carry paths`,
     ],
-    [deny('Grep(src)'), `rule "Grep(src)" in ${file} never matches: only Edit(path) and Read(path) carry paths`],
-    [deny('mcp__memory__create(*)'), `rule "mcp__memory__create(*)" in ${file} is skipped: MCP rules take no parentheses`],
+    [deny('Grep(src)'), `rule "Grep(src)" in the project settings never matches: only Edit(path) and Read(path) carry paths`],
+    [deny('mcp__memory__create(*)'), `rule "mcp__memory__create(*)" in the project settings is skipped: MCP rules take no parentheses`],
     [
       deny('Read(!.env)'),
       'rule "Read(!.env)" uses gitignore syntax papertiger does not model (negation) and is treated as not matching',
@@ -480,6 +550,30 @@ describe('lintRules (SPEC 4.3)', () => {
     [deny('Agent(isolation:*)'), 'rule "Agent(isolation:*)" uses parameter matching, which papertiger does not model'],
   ])('%o', (sourced, warning) => {
     expect(lintRules([sourced])).toEqual([warning]);
+  });
+
+  it('names the settings layer, never the absolute path of the settings file', () => {
+    const where: Record<LayerId, string> = {
+      user: 'the user settings',
+      project: 'the project settings',
+      local: 'the local settings',
+      flag: 'the --settings file',
+    };
+    for (const layer of Object.keys(where) as LayerId[]) {
+      const warnings = lintRules([
+        deny('Bogus rule...', layer),
+        deny('Grep(src)', layer),
+        deny('mcp__memory__create(*)', layer),
+      ]);
+      expect(warnings[0]).toBe(`rule "Bogus rule..." in ${where[layer]} is malformed and is skipped`);
+      expect(warnings).toHaveLength(3);
+      for (const warning of warnings) {
+        expect(warning).toContain(` in ${where[layer]} `);
+        expect(warning).not.toContain(HOME);
+        expect(warning).not.toContain(CWD);
+        expect(warning).not.toContain(FILES.flag);
+      }
+    }
   });
 
   it('stays silent on well-formed rules and reports each problem once', () => {

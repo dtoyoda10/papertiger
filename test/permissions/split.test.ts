@@ -70,6 +70,16 @@ describe('splitCommand rules (SPEC 4.2)', () => {
     expect(splitCommand(`echo ${'a'.repeat(9_995)}`).parseable).toBe(true);
   });
 
+  it('nesting deeper than 50 levels is unparseable instead of overflowing the stack', () => {
+    const nested = (depth: number): string => `${'$('.repeat(depth)}date${')'.repeat(depth)}`;
+    expect(texts(`echo ${nested(3)}`)).toEqual(['echo $($($(date)))', '$($(date))', '$(date)', 'date']);
+    expect(splitCommand(`echo ${nested(49)}`).parseable).toBe(true);
+    expect(splitCommand(`echo ${nested(50)}`).parseable).toBe(false);
+    for (const opener of ['$(', '(', '{ ', '"$(', '<(']) {
+      expect(splitCommand(opener.repeat(4_000))).toEqual({ parseable: false, subcommands: [] });
+    }
+  });
+
   it.each<[string, string, { op: string; target: string }[]]>([
     ['append', 'echo x >> log.txt', [{ op: '>>', target: 'log.txt' }]],
     ['input', 'wc -l < in.txt', [{ op: '<', target: 'in.txt' }]],
