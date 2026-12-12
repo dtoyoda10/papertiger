@@ -1,6 +1,11 @@
 import type { Subcommand } from './split.js';
 /** A trailing `:*` is the legacy spelling of ` *`; a colon anywhere else is literal. */
 export declare function normalizePattern(pattern: string): string;
+/**
+ * `*` stands for any run of characters, newlines included; every other character is literal. Only the last
+ * `*` is ever retried, so the cost is bounded by pattern length times text length whatever the rule says.
+ */
+export declare function wildcardMatches(pattern: string, text: string): boolean;
 export declare function matchesBashPattern(pattern: string, candidate: string): boolean;
 /**
  * The subcommand text with leading env assignments and process wrappers removed. For `allow`, `null` when an

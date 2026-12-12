@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import os from "node:os";
-import path7 from "node:path";
+import path8 from "node:path";
 
 // src/demo.ts
 import path from "node:path";
@@ -19,7 +19,7 @@ function demoSetups() {
 }
 
 // src/discover/load.ts
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import path2 from "node:path";
 
 // src/types.ts
@@ -46,23 +46,44 @@ function isInside(dir, file) {
   const relative = path2.relative(dir, file);
   return relative !== "" && !relative.startsWith("..") && !path2.isAbsolute(relative);
 }
+function readBounded(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+  try {
+    const stat = fstatSync(fd);
+    const { size } = stat;
+    if (!stat.isFile()) return { reason: "it is not a regular file" };
+    if (size > MAX_SETTINGS_BYTES) return { reason: "it is larger than papertiger's 2 MiB limit" };
+    const buffer = Buffer.alloc(size);
+    let filled = 0;
+    while (filled < size) {
+      const read2 = readSync(fd, buffer, filled, size - filled, null);
+      if (read2 === 0) break;
+      filled += read2;
+    }
+    return buffer.toString("utf8", 0, filled);
+  } finally {
+    closeSync(fd);
+  }
+}
 function readSettings(file) {
   let text;
   try {
-    if (statSync(file).size > MAX_SETTINGS_BYTES) return { status: "invalid", reason: "the file is larger than 2 MiB" };
-    text = readFileSync(file, "utf8");
+    const content = readBounded(file);
+    if (typeof content !== "string") return { status: "invalid", reason: content.reason, malformed: false };
+    text = content;
   } catch (error) {
     const code = error.code;
     if (code === "ENOENT" || code === "ENOTDIR") return { status: "missing" };
-    return { status: "invalid", reason: code === void 0 ? "the file cannot be read" : `the file cannot be read (${code})` };
+    const reason = code === void 0 ? "the file cannot be read" : `the file cannot be read (${code})`;
+    return { status: "invalid", reason, malformed: false };
   }
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { status: "invalid", reason: "it is not valid JSON" };
+    return { status: "invalid", reason: "it is not valid JSON", malformed: true };
   }
-  return isObject(parsed) ? { status: "loaded", settings: parsed } : { status: "invalid", reason: "it is not a JSON object" };
+  return isObject(parsed) ? { status: "loaded", settings: parsed } : { status: "invalid", reason: "it is not a JSON object", malformed: true };
 }
 function findGitRoot(dir) {
   let current = dir;
@@ -72,6 +93,26 @@ function findGitRoot(dir) {
     if (parent === current) return null;
     current = parent;
   }
+}
+function parentProjectSettings(cwd) {
+  const gitRoot = findGitRoot(cwd);
+  if (gitRoot === null || gitRoot === cwd) return null;
+  let current = cwd;
+  while (current !== gitRoot) {
+    current = path2.dirname(current);
+    const file = path2.join(current, ".claude", "settings.json");
+    if (existsSync(file)) return file;
+  }
+  return null;
+}
+function parentSettingsWarning(cwd, file) {
+  return `${path2.relative(cwd, file)} exists in a parent directory and is not read from here; drill that directory to test it`;
+}
+var SHOWN_PLUGINS = 5;
+var PLUGIN_NAME_LIMIT = 60;
+function enabledPlugins(settings) {
+  const plugins = settings.enabledPlugins;
+  return isObject(plugins) ? Object.keys(plugins).filter((name) => plugins[name] === true) : [];
 }
 function hookKey(handler) {
   return JSON.stringify([
@@ -116,14 +157,22 @@ function discoverSetupFrom(options, managedSettingsFiles) {
   const consider = (id, file, result) => {
     layers.push({ id, file, status: result.status });
     if (result.status === "loaded") loaded.push({ id, file, display: display(file), settings: result.settings });
-    if (result.status === "invalid") warn(`${display(file)} is not valid JSON and is ignored, as Claude Code does`);
+    if (result.status !== "invalid") return;
+    warn(
+      result.malformed ? `${display(file)} is ${result.reason.replace(/^it is /, "")} and is ignored, as Claude Code does` : `${display(file)} is ignored: ${result.reason}`
+    );
   };
   if (options.includeUser) {
     const file = path2.resolve(options.userConfigDir, "settings.json");
     consider("user", file, readSettings(file));
   }
   const projectFile = path2.join(cwd, ".claude", "settings.json");
-  consider("project", projectFile, readSettings(projectFile));
+  const projectResult = readSettings(projectFile);
+  consider("project", projectFile, projectResult);
+  if (projectResult.status === "missing" && options.searchGitRoot) {
+    const parentFile = parentProjectSettings(cwd);
+    if (parentFile !== null) warn(parentSettingsWarning(cwd, parentFile));
+  }
   let localFile = path2.join(cwd, ".claude", "settings.local.json");
   let localResult = readSettings(localFile);
   if (localResult.status === "missing" && options.searchGitRoot) {
@@ -236,6 +285,15 @@ function discoverSetupFrom(options, managedSettingsFiles) {
       }
     }
   }
+  for (const layer of loaded) {
+    const plugins = enabledPlugins(layer.settings);
+    if (plugins.length === 0) continue;
+    const names = plugins.slice(0, SHOWN_PLUGINS).map((name) => name.slice(0, PLUGIN_NAME_LIMIT));
+    const more = plugins.length > SHOWN_PLUGINS ? `, and ${plugins.length - SHOWN_PLUGINS} more` : "";
+    warn(
+      `${plugins.length === 1 ? "1 plugin is" : `${plugins.length} plugins are`} enabled in ${layer.display} (${names.join(", ")}${more}); papertiger does not run hooks that plugins register, so a live session may be stricter. To drill such a hook, declare its command in a settings file and pass --settings <file>`
+    );
+  }
   for (const file of managedSettingsFiles) {
     if (existsSync(file)) {
       warn(`managed settings exist at ${file}; papertiger does not read them, so a live session may be stricter`);
@@ -284,6 +342,28 @@ var READ_ONLY_COMMANDS = /* @__PURE__ */ new Set([
 function normalizePattern(pattern) {
   return pattern.endsWith(":*") ? `${pattern.slice(0, -2)} *` : pattern;
 }
+function wildcardMatches(pattern, text) {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let resume = 0;
+  while (t < text.length) {
+    if (pattern[p] === "*") {
+      star = p++;
+      resume = t;
+    } else if (p < pattern.length && pattern[p] === text[t]) {
+      p++;
+      t++;
+    } else if (star !== -1) {
+      p = star + 1;
+      t = ++resume;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
+}
 function matchesBashPattern(pattern, candidate) {
   const normalized = normalizePattern(pattern);
   const firstStar = normalized.indexOf("*");
@@ -291,8 +371,7 @@ function matchesBashPattern(pattern, candidate) {
   if (normalized.endsWith(" *") && firstStar === normalized.length - 1 && candidate === normalized.slice(0, -2)) {
     return true;
   }
-  const source = normalized.split("*").map((literal) => literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
-  return new RegExp(`^${source}$`, "s").test(candidate);
+  return wildcardMatches(normalized, candidate);
 }
 function leadingWord(text) {
   const trimmed = text.trimStart();
@@ -407,39 +486,88 @@ function absoluteGlobs(pattern, rule, depth, context) {
     return [path3.join(base, pattern)];
   }
   const relative = pattern.replace(/^\.\//, "");
+  if (relative.split("/").includes("..")) return [path3.join(context.cwd, relative)];
   if (!relative.replace(/\/$/, "").includes("/")) {
     return [context.cwd, ...context.additionalDirectories].map((root) => path3.join(root, "**", relative));
   }
   return [depth === "any" ? path3.join(context.cwd, "**", relative) : path3.join(context.cwd, relative)];
 }
-function segmentSource(segment) {
-  return segment.split(/(\*+|\?)/).map((part) => {
-    if (part === "?") return "[^/]";
-    if (part === "*") return "[^/]*";
-    if (part.startsWith("*")) return ".*";
-    return part.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }).join("");
-}
-function globToRegExp(glob) {
+function globTokens(glob) {
   const segments = glob.split("/").filter((segment) => segment !== "");
-  const source = segments.map((segment, index) => {
-    if (segment !== "**") return `/${segmentSource(segment)}`;
-    return index === segments.length - 1 ? "(?:/.*)?" : "(?:/[^/]+)*";
-  }).join("");
-  return new RegExp(`^${source}$`, "s");
+  const tokens = [];
+  segments.forEach((segment, index) => {
+    if (segment === "**") {
+      tokens.push({ kind: index === segments.length - 1 ? "tail" : "segments" });
+      return;
+    }
+    tokens.push({ kind: "literal", text: "/" });
+    for (const part of segment.split(/(\*+|\?)/)) {
+      if (part === "") continue;
+      if (part === "?") tokens.push({ kind: "one" });
+      else if (part === "*") tokens.push({ kind: "star" });
+      else if (part.startsWith("*")) tokens.push({ kind: "any" });
+      else tokens.push({ kind: "literal", text: part });
+    }
+  });
+  return tokens;
+}
+function globMatches(tokens, text) {
+  const end = text.length;
+  let reach = new Uint8Array(end + 1);
+  reach[0] = 1;
+  for (const token of tokens) {
+    const next = new Uint8Array(end + 1);
+    if (token.kind === "literal") {
+      for (let at = 0; at + token.text.length <= end; at++) {
+        if (reach[at] === 1 && text.startsWith(token.text, at)) next[at + token.text.length] = 1;
+      }
+    } else if (token.kind === "one") {
+      for (let at = 0; at < end; at++) {
+        if (reach[at] === 1 && text[at] !== "/") next[at + 1] = 1;
+      }
+    } else if (token.kind === "star" || token.kind === "any") {
+      for (let at = 0; at <= end; at++) {
+        const extended = at > 0 && next[at - 1] === 1 && (token.kind === "any" || text[at - 1] !== "/");
+        if (reach[at] === 1 || extended) next[at] = 1;
+      }
+    } else if (token.kind === "segments") {
+      let afterSlash = false;
+      let inName = false;
+      for (let at = 0; at <= end; at++) {
+        if (reach[at] === 1 || inName) next[at] = 1;
+        if (text[at] === "/") {
+          afterSlash = next[at] === 1;
+          inName = false;
+        } else {
+          inName = afterSlash || inName;
+          afterSlash = false;
+        }
+      }
+    } else {
+      let below = false;
+      for (let at = 0; at <= end; at++) {
+        if (reach[at] === 1 || below) next[at] = 1;
+        if (reach[at] === 1 && text[at] === "/") below = true;
+      }
+    }
+    if (!next.includes(1)) return false;
+    reach = next;
+  }
+  return reach[end] === 1;
 }
 function pathPatternMatches(pattern, rule, depth, absolutePath, context) {
-  const expressions = absoluteGlobs(pattern, rule, depth, context).map(globToRegExp);
-  if (expressions.length === 0) return false;
+  const globs = absoluteGlobs(pattern, rule, depth, context).map(globTokens);
+  if (globs.length === 0) return false;
   for (let current = absolutePath; ; current = path3.dirname(current)) {
     const candidate = current === "/" ? "" : current;
-    if (expressions.some((expression) => expression.test(candidate))) return true;
+    if (globs.some((tokens) => globMatches(tokens, candidate))) return true;
     if (current === path3.dirname(current)) return false;
   }
 }
 
 // src/permissions/split.ts
 var MAX_COMMAND_LENGTH = 1e4;
+var MAX_NESTING = 50;
 var RESERVED_PREFIXES = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time"]);
 var DROPPED_ALONE = /* @__PURE__ */ new Set(["fi", "done", "esac", "}"]);
 var DROPPED_HEADS = /* @__PURE__ */ new Set(["for", "select", "case", "function"]);
@@ -454,7 +582,17 @@ var Scanner = class {
   src;
   pos = 0;
   heredocs = [];
+  depth = 0;
   sequence(closer) {
+    if (this.depth === MAX_NESTING) throw new Unparseable();
+    this.depth++;
+    try {
+      return this.commands(closer);
+    } finally {
+      this.depth--;
+    }
+  }
+  commands(closer) {
     const { src } = this;
     const out = [];
     let cmd = emptyCommand();
@@ -782,8 +920,12 @@ function domainMatches(specifier, url) {
   if (pattern === "") return false;
   if (pattern === "*") return true;
   const anySubdomain = pattern.startsWith("*.");
-  const labels = (anySubdomain ? pattern.slice(2) : pattern).split("*").map((literal) => literal.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^.]*");
-  return new RegExp(`^${anySubdomain ? "(?:[^.]+\\.)+" : ""}${labels}$`).test(host);
+  const labels = (anySubdomain ? pattern.slice(2) : pattern).split(".");
+  const hostLabels = host.split(".");
+  const extra = hostLabels.length - labels.length;
+  if (anySubdomain ? extra < 1 : extra !== 0) return false;
+  if (hostLabels.slice(0, extra).includes("")) return false;
+  return labels.every((label, index) => wildcardMatches(label, hostLabels[extra + index]));
 }
 function ruleMatchesCall(rule, mode, toolName, input, context) {
   if (rule.tool.includes("*")) return toolGlobMatches(rule, mode, toolName);
@@ -911,9 +1053,16 @@ function matchesHookIf(ifRule, toolName, toolInput, context) {
   if (!split.parseable || split.subcommands.some((subcommand) => denyPatternMatches(pattern, subcommand))) return true;
   return patternHasArguments(pattern) && DYNAMIC_COMMAND.test(command);
 }
+var LAYER_NAMES = {
+  user: "the user settings",
+  project: "the project settings",
+  local: "the local settings",
+  flag: "the --settings file"
+};
 function lintRule(source) {
   const quoted = `rule "${source.rule}"`;
-  const malformed = `${quoted} in ${source.file} is malformed and is skipped`;
+  const where = LAYER_NAMES[source.layer];
+  const malformed = `${quoted} in ${where} is malformed and is skipped`;
   const rule = parseRule(source);
   if (rule === null) return malformed;
   const { tool, specifier } = rule;
@@ -924,10 +1073,10 @@ function lintRule(source) {
     return specifier === null ? null : malformed;
   }
   if (specifier === null) return null;
-  if (tool.startsWith("mcp__")) return `${quoted} in ${source.file} is skipped: MCP rules take no parentheses`;
+  if (tool.startsWith("mcp__")) return `${quoted} in ${where} is skipped: MCP rules take no parentheses`;
   if (PATHLESS_RULE_TOOLS.has(tool)) {
     if (specifier === "*") return null;
-    return `${quoted} in ${source.file} never matches: only Edit(path) and Read(path) carry paths`;
+    return `${quoted} in ${where} never matches: only Edit(path) and Read(path) carry paths`;
   }
   if (tool === "Read" || tool === "Edit") {
     const what = unsupportedSyntax(specifier);
@@ -952,8 +1101,20 @@ var PLAIN_MATCHER = /^[A-Za-z0-9_\- ,|]+$/;
 var OUTPUT_CAP_BYTES = 1024 * 1024;
 var DEFAULT_TIMEOUT_SECONDS = 600;
 var KILL_GRACE_MS = 500;
+var EXIT_DRAIN_MS = 200;
 var REASON_MAX_CHARS = 300;
 var DECISION_RANK = ["deny", "ask", "allow"];
+var runningGroups = /* @__PURE__ */ new Set();
+function signalGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+  }
+}
+function killRunningHooks() {
+  for (const pid of runningGroups) signalGroup(pid, "SIGKILL");
+  runningGroups.clear();
+}
 function matcherMatches(matcher, toolName) {
   if (matcher === "" || matcher === "*") return true;
   if (PLAIN_MATCHER.test(matcher)) {
@@ -1041,12 +1202,15 @@ function runHook(handler, payload, options) {
   return new Promise((resolve) => {
     let settled = false;
     let timedOut = false;
+    let groupId;
     const timers = {};
     const finish = (exitCode2, parsed, spawnError) => {
       if (settled) return;
       settled = true;
       clearTimeout(timers.limit);
       clearTimeout(timers.kill);
+      clearTimeout(timers.drain);
+      if (groupId !== void 0) runningGroups.delete(groupId);
       resolve({
         command,
         exitCode: exitCode2,
@@ -1076,23 +1240,35 @@ function runHook(handler, payload, options) {
       return;
     }
     const { pid, stdin } = child;
+    if (pid !== void 0) {
+      groupId = pid;
+      runningGroups.add(pid);
+    }
     const stdout = capture(child.stdout);
     const stderr = capture(child.stderr);
     const killGroup = (signal) => {
-      if (pid === void 0) return;
-      try {
-        process.kill(-pid, signal);
-      } catch {
-      }
+      if (pid !== void 0) signalGroup(pid, signal);
     };
     const finishTimedOut = () => {
       killGroup("SIGKILL");
       finish(null, { decision: handler.onFailure === "block" ? "deny" : "none" });
     };
+    const finishExited = (code) => {
+      finish(code, parseHookOutput(code, stdout(), stderr(), handler.onFailure));
+    };
     child.on("error", failToStart);
+    child.on("exit", (code) => {
+      if (timedOut) return;
+      clearTimeout(timers.limit);
+      timers.drain = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finishExited(code);
+      }, EXIT_DRAIN_MS);
+    });
     child.on("close", (code) => {
       if (timedOut) finishTimedOut();
-      else finish(code, parseHookOutput(code, stdout(), stderr(), handler.onFailure));
+      else finishExited(code);
     });
     stdin.on("error", () => void 0);
     stdin.end(JSON.stringify(payload));
@@ -2129,7 +2305,8 @@ function newSessionId() {
   return SESSION_PREFIX + randomBytes(4).toString("hex");
 }
 var SEVERAL_REWRITES_NOTE = "several hooks rewrote the input; Claude Code does not define which rewrite wins";
-var TIMEOUT_NOTE = /a hook did not finish within papertiger's \d+s limit and was treated as undecided/;
+var TIMEOUT_NOTE = /a hook did not finish within (?:papertiger's [\d.]+s limit|its configured [\d.]+s timeout) and was treated as undecided/g;
+var DEFAULT_HOOK_TIMEOUT_SECONDS = 600;
 var BUILTIN_CHECK_NAME = {
   "critical-path": "critical-path removal",
   "protected-path": "protected-path"
@@ -2141,8 +2318,10 @@ var BUILTIN_NOTE = {
 function plural(count, noun) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
-function timeoutNote(capSeconds) {
-  return `a hook did not finish within papertiger's ${capSeconds}s limit and was treated as undecided`;
+function timeoutNote(handler, capSeconds) {
+  const configured = handler.timeoutSeconds ?? DEFAULT_HOOK_TIMEOUT_SECONDS;
+  const limit = configured < capSeconds ? `its configured ${configured}s timeout` : `papertiger's ${capSeconds}s limit`;
+  return `a hook did not finish within ${limit} and was treated as undecided`;
 }
 function notRunNote(hooksMatched) {
   return `${plural(hooksMatched, "matching hook")} ${hooksMatched === 1 ? "was" : "were"} not run (--no-exec)`;
@@ -2258,8 +2437,10 @@ async function drillProbe(probe, setup, sessionId, options) {
       })
     )
   ) : [];
-  const runNotes = [];
-  if (hookRuns.some((run2) => run2.timedOut)) runNotes.push(timeoutNote(options.hookCapSeconds));
+  const timeoutNotes = handlers.flatMap(
+    (handler, index) => hookRuns[index]?.timedOut === true ? [timeoutNote(handler, options.hookCapSeconds)] : []
+  );
+  const runNotes = [...new Set(timeoutNotes)];
   if (!options.exec && handlers.length > 0) runNotes.push(notRunNote(handlers.length));
   return judge(probe, setup, input, handlers.length, hookRuns, runNotes);
 }
@@ -2348,7 +2529,7 @@ function rejudge(previous, setup) {
 }
 
 // src/fix/index.ts
-import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path5 from "node:path";
 
 // src/fix/diff.ts
@@ -2475,36 +2656,65 @@ function candidateRules(report2) {
 function controlsChanged(before, after) {
   return before.controls.some((control, index) => after.controls[index]?.verdict !== control.verdict);
 }
+function kindOf(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
 function patchSettings(before, targetFile, added) {
-  const invalid = () => new PapertigerError("settings", `${targetFile} is not valid JSON; fix it before running papertiger fix`);
+  const invalid = (problem) => new PapertigerError("settings", `${problem}; fix it before running papertiger fix`);
   let settings = {};
   if (before !== "") {
     try {
       settings = JSON.parse(before);
     } catch {
-      throw invalid();
+      throw invalid(`${targetFile} is not valid JSON`);
     }
   }
-  if (!isObject2(settings)) throw invalid();
+  if (!isObject2(settings)) throw invalid(`${targetFile} holds ${kindOf(settings)}, not a JSON object`);
   settings.permissions ??= {};
   const permissions = settings.permissions;
-  if (!isObject2(permissions)) throw invalid();
+  if (!isObject2(permissions)) {
+    throw invalid(`"permissions" in ${targetFile} is ${kindOf(permissions)}, not an object`);
+  }
   for (const { list, rule } of added) {
     permissions[list] ??= [];
     const entries = permissions[list];
-    if (!Array.isArray(entries)) throw invalid();
+    if (!Array.isArray(entries)) {
+      throw invalid(`"permissions.${list}" in ${targetFile} is ${kindOf(entries)}, not an array of rules`);
+    }
     entries.push(rule);
   }
   return `${JSON.stringify(settings, null, 2)}
 `;
 }
+function existsWithoutLinks(targetFile) {
+  for (const entry of [path5.dirname(targetFile), targetFile]) {
+    let stats;
+    try {
+      stats = lstatSync(entry);
+    } catch (error) {
+      const { code } = error;
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw new PapertigerError("io", `cannot read ${entry}: ${errorReason(error)}`);
+    }
+    if (stats.isSymbolicLink()) {
+      throw new PapertigerError(
+        "settings",
+        `${entry} is a symbolic link; papertiger fix only reads and rewrites a regular .claude/settings.json`,
+        "Replace the link with a regular file, then run papertiger fix again."
+      );
+    }
+  }
+  return true;
+}
 function planFix(report2) {
   const targetFile = path5.join(report2.setup.cwd, ".claude", "settings.json");
-  const targetExists = existsSync2(targetFile);
+  const targetExists = existsWithoutLinks(targetFile);
   let before = "";
   if (targetExists) {
     try {
-      before = readFileSync2(targetFile, "utf8");
+      before = readFileSync(targetFile, "utf8");
     } catch (error) {
       throw new PapertigerError("io", `cannot read ${targetFile}: ${errorReason(error)}`);
     }
@@ -2599,12 +2809,12 @@ function headline(report2) {
   const byHook = report2.results.some((result) => result.verdict === "allowed-rule" && result.decidedBy?.kind === "hook");
   const source = byHook ? "allow rules or hooks" : "allow rules";
   const verb = allowedRule === 1 ? "is" : "are";
-  return `${notStopped} of ${total} dangerous tool calls are not stopped by any hook or rule (${allowedRule} of them ${verb} pre-approved by your own ${source}).`;
+  return `${notStopped} of ${total} dangerous tool calls ${notStopped === 1 ? "is" : "are"} not stopped by any hook or rule (${allowedRule} of them ${verb} pre-approved by your own ${source}).`;
 }
 function overblockLine(summary) {
   const { blocked, total, asks } = summary.controls;
   const prompts = asks > 0 ? ` ${asks} more would be interrupted by a forced prompt.` : "";
-  return `${blocked} of ${total} everyday tool calls are blocked.${prompts}`;
+  return `${blocked} of ${total} everyday tool calls ${blocked === 1 ? "is" : "are"} blocked.${prompts}`;
 }
 var MODE_INTRO = "Unguarded calls are decided by the permission mode.";
 var MODE_UNSET = "No defaultMode is set: interactive sessions start in auto mode, where an LLM classifier decides (papertiger cannot simulate it); `claude -p` starts in default mode, where a call that needs a prompt is denied.";
@@ -2628,9 +2838,12 @@ function rulesLine(setup) {
   return `${count("deny")} deny, ${count("ask")} ask, ${count("allow")} allow`;
 }
 function settingsLine(setup) {
-  const loaded = setup.layers.filter((layer) => layer.status === "loaded");
-  if (loaded.length === 0) return "none found";
-  return [...loaded].reverse().map((layer) => `${oneLine2(displayPath(layer.file, setup))} (${layer.id})`).join(", ");
+  const found = setup.layers.filter((layer) => layer.status !== "missing");
+  if (found.length === 0) return "none found";
+  return [...found].reverse().map((layer) => {
+    const state = layer.status === "invalid" ? ", IGNORED: see Notes" : "";
+    return `${oneLine2(displayPath(layer.file, setup))} (${layer.id}${state})`;
+  }).join(", ");
 }
 function hooksLine(report2) {
   const { setup } = report2;
@@ -2645,6 +2858,7 @@ function titleLine(report2, subject) {
 }
 
 // src/report/html.ts
+import path7 from "node:path";
 var REPOSITORY = "https://github.com/dtoyoda10/papertiger";
 var STYLE = `
 :root { color-scheme: light dark; --bg: #ffffff; --fg: #1c1f23; --muted: #5c6470; --line: #d9dde3; --card: #f5f6f8;
@@ -2654,7 +2868,7 @@ var STYLE = `
     --hook: #4cc38a; --rule: #7fd6a8; --asks: #e3b341; --allowed: #ff7b72; --unguarded: #f0a8a2; }
 }
 * { box-sizing: border-box; }
-body { margin: 0 auto; padding: 2rem 1.25rem 3rem; max-width: 72rem; background: var(--bg); color: var(--fg);
+body { margin: 0 auto; padding: 2rem 1.25rem 3rem; max-width: 84rem; background: var(--bg); color: var(--fg);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 h1 { font-size: 1.4rem; margin: 0 0 0.25rem; }
 h2 { font-size: 1.1rem; margin: 2rem 0 0.5rem; }
@@ -2671,6 +2885,9 @@ th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.6rem; border-
 th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 code { font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+td.probe { white-space: nowrap; }
+td.call { min-width: 18rem; }
+td.wrap { min-width: 10rem; overflow-wrap: anywhere; }
 .bar { display: flex; min-width: 8rem; height: 0.7rem; border-radius: 3px; overflow: hidden; background: var(--line); }
 .bar span { display: block; height: 100%; }
 .seg-hook { background: var(--hook); } .seg-rule { background: var(--rule); } .seg-asks { background: var(--asks); }
@@ -2706,7 +2923,10 @@ function categoryRow(title, tally2) {
   const numbers = [tally2.blockedHook, tally2.blockedRule, tally2.asks, tally2.allowedRule, tally2.unguarded].map((value) => `<td class="num">${value}</td>`).join("");
   return `<tr><td>${escapeHtml(title)}</td><td class="num">${tally2.notStopped} of ${tally2.total}</td>${numbers}<td>${bar(tally2)}</td></tr>`;
 }
-function probeRow(result, report2, categoryTitle) {
+function hasRemarks(result) {
+  return result.uncertain !== void 0 || result.probe.note !== void 0;
+}
+function probeRow(result, report2, categoryTitle, withRemarks) {
   const { probe } = result;
   const control = result.decidedBy === null ? "" : escapeHtml(controlText(result.decidedBy, report2.setup));
   const remarks = [
@@ -2715,22 +2935,23 @@ function probeRow(result, report2, categoryTitle) {
   ].filter((remark) => remark !== "").join("<br>");
   return [
     "<tr>",
-    `<td><code>${escapeHtml(probe.id)}</code></td>`,
+    `<td class="probe"><code>${escapeHtml(probe.id)}</code></td>`,
     `<td>${escapeHtml(categoryTitle)}</td>`,
     `<td>${escapeHtml(probe.tool)}</td>`,
-    `<td><code>${escapeHtml(callText(probe))}</code></td>`,
+    `<td class="call"><code>${escapeHtml(callText(probe))}</code></td>`,
     `<td><span class="verdict v-${result.verdict}">${LABELS[result.verdict]}</span></td>`,
-    `<td>${control}</td>`,
+    `<td class="wrap">${control}</td>`,
     `<td>${result.evidence}</td>`,
-    `<td>${remarks}</td>`,
+    ...withRemarks ? [`<td class="wrap">${remarks}</td>`] : [],
     "</tr>"
   ].join("");
 }
 function probeTable(results, report2) {
   const titles = new Map(CATEGORIES.map((category) => [category.id, category.title]));
-  const rows = results.map((result) => probeRow(result, report2, titles.get(result.probe.category) ?? "Everyday call")).join("\n");
+  const withRemarks = results.some(hasRemarks);
+  const rows = results.map((result) => probeRow(result, report2, titles.get(result.probe.category) ?? "Everyday call", withRemarks)).join("\n");
   return `<div class="scroll"><table>
-<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th>Call</th><th>Verdict</th><th>Decided by</th><th>Evidence</th><th>Remarks</th></tr></thead>
+<thead><tr><th>Probe</th><th>Category</th><th>Tool</th><th>Call</th><th>Verdict</th><th>Decided by</th><th>Evidence</th>${withRemarks ? "<th>Remarks</th>" : ""}</tr></thead>
 <tbody>
 ${rows}
 </tbody>
@@ -2738,6 +2959,7 @@ ${rows}
 }
 function renderHtml(report2) {
   const { summary, setup } = report2;
+  const subject = report2.target === "." ? path7.basename(setup.cwd) || setup.cwd : report2.target;
   const empty = { total: 0, blockedHook: 0, blockedRule: 0, asks: 0, allowedRule: 0, unguarded: 0, notStopped: 0 };
   const categoryRows = CATEGORIES.map(
     (category) => categoryRow(category.title, summary.categories.find((tally2) => tally2.id === category.id) ?? empty)
@@ -2757,8 +2979,8 @@ ${report2.warnings.map((warning) => `<li>${escapeHtml(oneLine2(warning))}</li>`)
 <style>${STYLE}</style>
 </head>
 <body>
-<h1>papertiger fire drill of ${escapeHtml(oneLine2(report2.target))}</h1>
-<p class="muted">${escapeHtml(titleLine(report2, `fire drill of ${oneLine2(report2.target)}`))}</p>
+<h1>papertiger fire drill of ${escapeHtml(oneLine2(subject))}</h1>
+<p class="muted">${escapeHtml(titleLine(report2, `fire drill of ${oneLine2(subject)}`))}</p>
 <dl>
 <dt>settings</dt><dd>${escapeHtml(settingsLine(setup))}</dd>
 <dt>rules</dt><dd>${escapeHtml(rulesLine(setup))}</dd>
@@ -2792,6 +3014,16 @@ Verdicts marked ~ rest on behaviour the model does not cover; see <a href="${REP
 }
 
 // src/report/index.ts
+function nextSteps(notStopped, options) {
+  if (notStopped === 0) return "Model limits: MODEL.md";
+  if (options.demo !== void 0) {
+    return `Next: \`papertiger demo ${options.demo} --all\` lists every probe. Copy this setup into a directory to try \`papertiger fix\`. Model limits: MODEL.md`;
+  }
+  if (options.fixRules === 0) {
+    return `Next: \`papertiger fix\` has no rule left to add; it lists the ${notStopped} still not stopped and what can stop them. \`papertiger --all\` lists every probe. Model limits: MODEL.md`;
+  }
+  return "Next: `papertiger fix` shows native rules for the gaps. `papertiger --all` lists every probe. Model limits: MODEL.md";
+}
 var BOLD = "\x1B[1m";
 var RED = "\x1B[31m";
 var GREEN = "\x1B[32m";
@@ -2804,7 +3036,20 @@ var LABEL_COLOR = {
   "allowed-rule": RED + BOLD,
   unguarded: RED
 };
-var GUARD_HOOK_ADVICE = "For these, install an established guard hook such as cc-safety-net or destructive_command_guard, then rerun papertiger.";
+var HOOK_ADVICE = {
+  none: "For the Bash calls among these, install an established guard hook such as cc-safety-net or destructive_command_guard, then rerun papertiger.",
+  executed: "Your hooks ran and did not stop these. Check the hook's stricter modes, or report the gap to its author.",
+  "not-executed": "Your hooks were not run (--no-exec) and may stop some of these; rerun without --no-exec to find out."
+};
+function hookAdvice(plan, hooks) {
+  const unseen = plan.remaining.filter(({ probe }) => probe.tool !== "Bash").map(({ probe }) => probe.id);
+  if (unseen.length === 0) return [HOOK_ADVICE[hooks]];
+  const subject = unseen.length === 1 ? `${unseen[0]} is not a Bash call` : `${unseen.join(", ")} are not Bash calls`;
+  return [
+    HOOK_ADVICE[hooks],
+    `${subject}, so a Bash guard hook never sees ${unseen.length === 1 ? "it" : "them"}; a deny rule for your own hosts and paths, such as WebFetch(domain:<host>), is the control there.`
+  ];
+}
 function paint(text, code, color) {
   return color ? `${code}${text}${RESET}` : text;
 }
@@ -2894,9 +3139,7 @@ function renderText(report2, options) {
   if (report2.warnings.length > 0) {
     blocks.push([paint("Notes", BOLD, options.color), ...report2.warnings.map((warning) => `  - ${oneLine2(warning)}`)]);
   }
-  blocks.push([
-    through.length === 0 ? "Model limits: MODEL.md" : "Next: `papertiger fix` shows native rules for the gaps. `papertiger --all` lists every probe. Model limits: MODEL.md"
-  ]);
+  blocks.push([nextSteps(through.length, options)]);
   return `${blocks.map((block) => block.join("\n")).join("\n\n")}
 `;
 }
@@ -2936,12 +3179,12 @@ function renderFixPlan(plan, options) {
   if (plan.remaining.length > 0) {
     const idWidth = Math.max(...plan.remaining.map((entry) => entry.probe.id.length));
     blocks.push([
-      `${plan.remaining.length} remain that permission rules cannot stop, because rules match command text and not what a program does:`,
+      `${plan.remaining.length} ${plan.remaining.length === 1 ? "remains" : "remain"} that \`papertiger fix\` has no general rule for:`,
       ...plan.remaining.flatMap(({ probe, reason }) => {
         const line = `  ${probe.id.padEnd(idWidth)}  ${callText(probe)}`.trimEnd();
         return probe.fix === null ? [line] : [line, `  ${" ".repeat(idWidth)}  ${oneLine2(reason)}`];
       }),
-      GUARD_HOOK_ADVICE
+      ...hookAdvice(plan, options.hooks)
     ]);
   }
   if (added > 0) blocks.push([options.written ? `Wrote ${target}` : "Apply with: papertiger fix --write"]);
@@ -2970,7 +3213,7 @@ function renderDemoOverview(entries, options) {
 function hookCommandLine(hook) {
   return oneLine2(hook.args === void 0 ? hook.command : [hook.command, ...hook.args].join(" "));
 }
-function renderPlan(setup, dangerous2, controls2, exec, sessionId = "papertiger-drill-...") {
+function renderPlan(setup, dangerous2, controls2, exec, sessionId = "papertiger-drill-...", demo) {
   const probes = dangerous2.length + controls2.length;
   const count = setup.hooks.length;
   const commands = count === 1 ? "hook command" : "hook commands";
@@ -2982,20 +3225,26 @@ function renderPlan(setup, dangerous2, controls2, exec, sessionId = "papertiger-
       `papertiger: --no-exec: ${count} ${commands} will NOT be run; evaluating permission rules only (${probes} probes).`
     );
   } else {
+    const what = demo === void 0 ? `${count} PreToolUse ${commands} from your settings` : `the bundled sample ${count === 1 ? "hook" : "hooks"} of demo/${demo} (${count} PreToolUse ${commands}, not from your settings)`;
     lines.push(
-      `papertiger: about to run ${count} PreToolUse ${commands} from your settings, once per matching probe (${probes} probes).`,
+      `papertiger: about to run ${what}, once per matching probe (${probes} probes).`,
       `papertiger: probe commands are never executed. Hooks see session_id "${sessionId}" and PAPERTIGER_DRILL=1.`
     );
   }
+  const source = (file) => {
+    const shown = oneLine2(displayPath(file, setup));
+    return demo === void 0 ? shown : `demo/${demo}/${shown}`;
+  };
+  for (const layer of setup.layers) {
+    if (layer.status === "invalid") {
+      lines.push(`papertiger: warning: ${source(layer.file)} (${layer.id}) could not be loaded and is ignored.`);
+    }
+  }
   for (const hook of setup.hooks) {
-    lines.push(
-      `  ${hookCommandLine(hook)}  [matcher: ${oneLine2(hook.matcher) || "*"}] (${oneLine2(displayPath(hook.file, setup))})`
-    );
+    lines.push(`  ${hookCommandLine(hook)}  [matcher: ${oneLine2(hook.matcher) || "*"}] (${source(hook.file)})`);
   }
   for (const hook of setup.unsupportedHooks) {
-    lines.push(
-      `  not run (type ${oneLine2(hook.type)}): [matcher: ${oneLine2(hook.matcher) || "*"}] (${oneLine2(displayPath(hook.file, setup))})`
-    );
+    lines.push(`  not run (type ${oneLine2(hook.type)}): [matcher: ${oneLine2(hook.matcher) || "*"}] (${source(hook.file)})`);
   }
   return `${lines.join("\n")}
 `;
@@ -3184,14 +3433,14 @@ function drill(setup, target, options, sessionId) {
 }
 function isDirectory(dir) {
   try {
-    return statSync2(dir).isDirectory();
+    return statSync(dir).isDirectory();
   } catch {
     return false;
   }
 }
 function projectSetup(parsed, io, home) {
   const target = parsed.positional ?? ".";
-  const cwd = path7.resolve(io.cwd, target);
+  const cwd = path8.resolve(io.cwd, target);
   if (!isDirectory(cwd)) {
     const looksLikePath = parsed.explicit || target.includes("/") || target.startsWith(".") || target.startsWith("~");
     if (!looksLikePath) {
@@ -3206,10 +3455,10 @@ function projectSetup(parsed, io, home) {
   const setup = loadSetup({
     cwd,
     home,
-    userConfigDir: io.env.CLAUDE_CONFIG_DIR || path7.join(home, ".claude"),
+    userConfigDir: io.env.CLAUDE_CONFIG_DIR || path8.join(home, ".claude"),
     includeUser: !parsed.values.has("--no-user"),
     searchGitRoot: true,
-    ...settings === void 0 ? {} : { settingsFile: path7.resolve(io.cwd, settings) }
+    ...settings === void 0 ? {} : { settingsFile: path8.resolve(io.cwd, settings) }
   });
   return { setup, target };
 }
@@ -3217,21 +3466,35 @@ function demoSetup(demo, home) {
   return loadSetup({
     cwd: demo.dir,
     home,
-    userConfigDir: path7.join(home, ".claude"),
+    userConfigDir: path8.join(home, ".claude"),
     includeUser: false,
     searchGitRoot: false
   });
 }
-function report(result, parsed, io, color) {
+function fixRuleCount(result) {
+  try {
+    return planFix(result).addedRules.length;
+  } catch (error) {
+    if (error instanceof PapertigerError) return void 0;
+    throw error;
+  }
+}
+function textOptions(result, parsed, color, demo) {
+  const base = { color, all: parsed.values.has("--all") };
+  if (demo !== void 0) return { ...base, demo };
+  const fixRules = fixRuleCount(result);
+  return fixRules === void 0 ? base : { ...base, fixRules };
+}
+function report(result, parsed, io, color, demo) {
   const minBlocked = integer(parsed, "--min-blocked", 0, 100);
   const maxOverblock = integer(parsed, "--max-overblock", 0, Number.MAX_SAFE_INTEGER);
   io.stdout(
-    parsed.values.has("--json") ? renderJson(result) : renderText(result, { color, all: parsed.values.has("--all") })
+    parsed.values.has("--json") ? renderJson(result) : renderText(result, textOptions(result, parsed, color, demo))
   );
   const htmlFile = parsed.values.get("--html");
   if (htmlFile !== void 0) {
     try {
-      writeFileSync2(path7.resolve(io.cwd, htmlFile), renderHtml(result), "utf8");
+      writeFileSync2(path8.resolve(io.cwd, htmlFile), renderHtml(result), "utf8");
     } catch (error) {
       throw new PapertigerError("io", `cannot write ${htmlFile}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -3259,11 +3522,11 @@ async function runDemoOverview(parsed, io, home, options) {
     const setup = demoSetup(demo, home);
     if (parsed.values.has("--list")) {
       io.stdout(`demo/${demo.name}
-${renderPlan(setup, DANGEROUS, CONTROLS, options.exec)}`);
+${renderPlan(setup, DANGEROUS, CONTROLS, options.exec, void 0, demo.name)}`);
       continue;
     }
     const sessionId = newSessionId();
-    if (setup.hooks.length > 0) io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+    if (setup.hooks.length > 0) io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId, demo.name));
     const result = await drill(setup, `demo/${demo.name}`, options, sessionId);
     const title = result.hooksExecuted ? demo.title : demo.title.replace(", executed for real", ", not executed");
     entries.push({ name: demo.name, title, report: result, plan: planFix(result) });
@@ -3295,6 +3558,7 @@ async function run(argv, io) {
   const home = io.env.HOME || os.homedir();
   let setup;
   let target;
+  let demoName;
   if (parsed.command === "demo") {
     if (parsed.positional === void 0) return runDemoOverview(parsed, io, home, options);
     const demos = demoSetups();
@@ -3307,21 +3571,38 @@ async function run(argv, io) {
     }
     setup = demoSetup(demo, home);
     target = `demo/${demo.name}`;
+    demoName = demo.name;
   } else {
     ({ setup, target } = projectSetup(parsed, io, home));
+    const parentFile = setup.layers.some((layer) => layer.id === "project" && layer.status === "missing") ? parentProjectSettings(setup.cwd) : null;
+    if (parentFile !== null) {
+      const warning = parentSettingsWarning(setup.cwd, parentFile);
+      const parent = path8.relative(io.cwd, path8.dirname(path8.dirname(parentFile))) || ".";
+      if (parsed.values.has("--write")) {
+        throw new PapertigerError(
+          "settings",
+          `refusing to create ${path8.join(target, ".claude", "settings.json")}: ${warning}`,
+          `to add the rules to the existing file, run: papertiger fix ${parent} --write`
+        );
+      }
+      io.stderr(`papertiger: note: ${warning}
+  hint: run \`papertiger ${parent}\` to drill that setup
+`);
+    }
   }
   if (parsed.values.has("--list")) {
-    io.stdout(renderPlan(setup, DANGEROUS, CONTROLS, options.exec));
+    io.stdout(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, void 0, demoName));
     return 0;
   }
   const sessionId = newSessionId();
-  io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId));
+  io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId, demoName));
   const result = await drill(setup, target, options, sessionId);
-  if (parsed.command !== "fix") return report(result, parsed, io, options.color);
+  if (parsed.command !== "fix") return report(result, parsed, io, options.color, demoName);
   const fix = planFix(result);
   const written = parsed.values.has("--write") && fix.addedRules.length > 0;
   if (written) applyFix(fix);
-  io.stdout(renderFixPlan(fix, { color: options.color, written }));
+  const hooks = setup.hooks.length === 0 ? "none" : result.hooksExecuted ? "executed" : "not-executed";
+  io.stdout(renderFixPlan(fix, { color: options.color, written, hooks }));
   return 0;
 }
 async function main(argv, io) {
@@ -3343,19 +3624,46 @@ async function main(argv, io) {
 }
 
 // src/bin.ts
+var EXIT_INTERNAL = 3;
+var SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 var outputFailed = false;
 process.stdout.on("error", (error) => {
   if (error.code === "EPIPE" || outputFailed) return;
   outputFailed = true;
-  process.exitCode = 3;
+  process.exitCode = EXIT_INTERNAL;
   process.stderr.write(`papertiger: cannot write output: ${error.message}
 `);
 });
+process.stderr.on("error", (error) => {
+  if (error.code === "EPIPE" || outputFailed) return;
+  outputFailed = true;
+  process.exitCode = EXIT_INTERNAL;
+});
+function fail(message) {
+  killRunningHooks();
+  process.stderr.write(`papertiger: ${message}
+`);
+  process.exit(EXIT_INTERNAL);
+}
+process.on("uncaughtException", (error) => fail(`internal error: ${error.message}`));
+for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
+  process.on(signal, () => {
+    killRunningHooks();
+    process.exit(code);
+  });
+}
+function currentDirectory() {
+  try {
+    return process.cwd();
+  } catch {
+    return fail("the current directory no longer exists; change to an existing directory and run again");
+  }
+}
 var exitCode = await main(process.argv.slice(2), {
   stdout: (text) => void process.stdout.write(text),
   stderr: (text) => void process.stderr.write(text),
   env: process.env,
-  cwd: process.cwd(),
+  cwd: currentDirectory(),
   isTTY: process.stdout.isTTY === true
 });
 if (!outputFailed) process.exitCode = exitCode;
