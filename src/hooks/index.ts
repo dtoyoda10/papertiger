@@ -13,6 +13,9 @@ const PLAIN_MATCHER = /^[A-Za-z0-9_\- ,|]+$/;
 const OUTPUT_CAP_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS = 600;
 const KILL_GRACE_MS = 500;
+// How long an interrupted drill gives its hooks to clean up after SIGTERM before it sends SIGKILL.
+const INTERRUPT_GRACE_MS = 400;
+const INTERRUPT_POLL_MS = 20;
 // How long output is still read after the hook process exits while something it started keeps the pipes open.
 const EXIT_DRAIN_MS = 200;
 const REASON_MAX_CHARS = 300;
@@ -30,12 +33,55 @@ function signalGroup(pid: number, signal: NodeJS.Signals): void {
 }
 
 /**
- * Kills the process group of every hook still in flight. Hooks run in their own sessions, so a terminal interrupt
- * never reaches them: the process that owns the drill must call this before it exits on a signal.
+ * Kills the process group of every hook still in flight, at once and without a grace period. Hooks run in their
+ * own sessions, so a terminal interrupt never reaches them: the process that owns the drill must stop them before
+ * it exits. `stopRunningHooks` is the gentler form for an interrupt; this one is for an exit that cannot wait.
  */
 export function killRunningHooks(): void {
   for (const pid of runningGroups) signalGroup(pid, 'SIGKILL');
   runningGroups.clear();
+}
+
+/** `true` while `stopRunningHooks` is waiting for hooks to exit: no hook is started in that time. */
+let stopping = false;
+const STOPPING_ERROR = 'not started: the drill is being stopped';
+
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means a process is there but is not ours to signal; anything else means the group is gone.
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Stops every hook still in flight the way an interrupt should: SIGTERM to each process group, so a hook can
+ * release what it holds, and SIGKILL only to the groups still alive after `graceMs`. Resolves as soon as every
+ * group is gone. The process that owns the drill awaits this before it exits on a signal.
+ */
+export function stopRunningHooks(graceMs: number = INTERRUPT_GRACE_MS): Promise<void> {
+  // A hook that exits on SIGTERM lets its drill move on to the next probe; that probe must not start a new hook
+  // that nothing would be left to stop.
+  stopping = true;
+  const groups = [...runningGroups];
+  for (const pid of groups) signalGroup(pid, 'SIGTERM');
+  return new Promise((resolve) => {
+    const deadline = Date.now() + graceMs;
+    const check = (): void => {
+      const alive = groups.filter(groupAlive);
+      if (alive.length > 0 && Date.now() < deadline) {
+        setTimeout(check, INTERRUPT_POLL_MS);
+        return;
+      }
+      for (const pid of alive) signalGroup(pid, 'SIGKILL');
+      for (const pid of groups) runningGroups.delete(pid);
+      stopping = false;
+      resolve();
+    };
+    check();
+  });
 }
 
 /** Whether a hook group's `matcher` selects a tool name. */
@@ -172,6 +218,10 @@ export function runHook(handler: HookHandler, payload: HookPayload, options: Hoo
       finish(null, parseHookOutput(null, '', '', handler.onFailure), message);
     };
 
+    if (stopping) {
+      failToStart(new Error(STOPPING_ERROR));
+      return;
+    }
     let child;
     try {
       options.onSpawn?.(file, args);

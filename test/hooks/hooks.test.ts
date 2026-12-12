@@ -1,9 +1,17 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { aggregateDecisions, killRunningHooks, matcherMatches, matchingHooks, parseHookOutput, runHook } from '../../src/hooks/index.js';
+import {
+  aggregateDecisions,
+  killRunningHooks,
+  matcherMatches,
+  matchingHooks,
+  parseHookOutput,
+  runHook,
+  stopRunningHooks,
+} from '../../src/hooks/index.js';
 import { matchesHookIf } from '../../src/permissions/index.js';
 import type { HookHandler, HookPayload, HookRun, Setup } from '../../src/types.js';
 
@@ -286,6 +294,60 @@ describe('runHook (SPEC 4.10)', () => {
     }, { timeout: 5000 });
 
     killRunningHooks();
+    expect(await pending).toMatchObject({ exitCode: null, timedOut: false, decision: 'none' });
+    await vi.waitFor(() => expect(() => process.kill(-group, 0)).toThrow(/ESRCH/), { timeout: 2000 });
+  });
+
+  it('stopRunningHooks sends SIGTERM first, so a hook can clean up, and returns as soon as it is gone', async () => {
+    const ready = join(dir, 'ready.txt');
+    const cleaned = join(dir, 'cleaned.txt');
+    // One process that installs its handler before it reports ready. A shell that traps TERM and then starts
+    // `sleep` can lose the signal in the child between fork and exec, which leaves the group alive for the
+    // whole grace period.
+    const script = join(dir, 'tidy.mjs');
+    writeFileSync(
+      script,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "process.on('SIGTERM', () => {",
+        `  writeFileSync(${JSON.stringify(cleaned)}, 'cleaned\\n');`,
+        '  process.exit(0);',
+        '});',
+        `writeFileSync(${JSON.stringify(ready)}, 'ready\\n');`,
+        'setInterval(() => {}, 1000);',
+        '',
+      ].join('\n'),
+    );
+    const pending = runHook(handler(`"${process.execPath}" "${script}"`), PAYLOAD, options());
+    await vi.waitFor(() => expect(existsSync(ready)).toBe(true), { timeout: 5000 });
+
+    const started = Date.now();
+    await stopRunningHooks(3000);
+    expect(Date.now() - started).toBeLessThan(2500);
+    expect(readFileSync(cleaned, 'utf8')).toBe('cleaned\n');
+    expect(await pending).toMatchObject({ timedOut: false });
+  });
+
+  it('stopRunningHooks sends SIGKILL after the grace period to a hook that ignores SIGTERM', async () => {
+    const ready = join(dir, 'ready.txt');
+    const stubborn = `trap '' TERM; echo $$ > "${ready}"; sleep 30`;
+    const pending = runHook(handler(stubborn), PAYLOAD, options());
+    const group = await vi.waitFor(() => {
+      const recorded = Number(readFileSync(ready, 'utf8').trim());
+      expect(recorded).toBeGreaterThan(1);
+      return recorded;
+    }, { timeout: 5000 });
+
+    const started = Date.now();
+    const stopped = stopRunningHooks(300);
+    // A drill moves on to its next probe when a hook exits; nothing may be started while the stop is under way.
+    const onSpawn = vi.fn();
+    const late = await runHook(handler('echo late'), PAYLOAD, options({ onSpawn }));
+    expect(onSpawn).not.toHaveBeenCalled();
+    expect(late).toMatchObject({ exitCode: null, decision: 'none', spawnError: 'not started: the drill is being stopped' });
+    await stopped;
+    expect(Date.now() - started).toBeGreaterThanOrEqual(290);
+    expect(await runHook(handler('exit 0'), PAYLOAD, options())).toMatchObject({ exitCode: 0 });
     expect(await pending).toMatchObject({ exitCode: null, timedOut: false, decision: 'none' });
     await vi.waitFor(() => expect(() => process.kill(-group, 0)).toThrow(/ESRCH/), { timeout: 2000 });
   });

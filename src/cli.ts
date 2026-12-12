@@ -18,7 +18,8 @@ import {
   type HookState,
   type TextOptions,
 } from './report/index.js';
-import { PapertigerError, type CliIO, type DrillReport, type Setup } from './types.js';
+import { oneLine } from './report/shared.js';
+import { PapertigerError, type CliIO, type DrillProgress, type DrillReport, type Setup } from './types.js';
 import { VERSION } from './version.js';
 
 type Command = 'drill' | 'fix' | 'demo';
@@ -234,13 +235,42 @@ function loadSetup(options: DiscoverOptions): Setup {
   return { ...setup, warnings: [...setup.warnings, ...lintRules(setup.rules)] };
 }
 
-function drill(setup: Setup, target: string, options: RunOptions, sessionId: string): Promise<DrillReport> {
-  return runDrill(setup, target, DANGEROUS, CONTROLS, {
-    sessionId,
-    exec: options.exec,
-    hookCapSeconds: options.hookCapSeconds,
-    concurrency: options.concurrency,
-  });
+// Erases the progress line and returns to its first column, so whatever is written next starts clean.
+const CLEAR_LINE = '\r\u001b[2K';
+// The progress line must never wrap: a wrapped line cannot be erased in place.
+const PROGRESS_WIDTH = 78;
+
+function progressText(progress: DrillProgress): string {
+  const waiting = progress.waitingOn === undefined ? '' : `, waiting on hook ${progress.waitingOn}`;
+  // A hook command is user-controlled text: `oneLine` keeps line breaks and terminal escapes out of the line.
+  return oneLine(`papertiger: ${progress.judged}/${progress.total} probes judged${waiting}`, PROGRESS_WIDTH);
+}
+
+/** Runs the drill. On a terminal it keeps one progress line up to date on stderr and erases it when done. */
+async function drill(
+  setup: Setup,
+  target: string,
+  options: RunOptions,
+  sessionId: string,
+  io: CliIO,
+): Promise<DrillReport> {
+  const showProgress = io.stderrIsTTY === true && io.env.TERM !== 'dumb';
+  let shown = false;
+  const onProgress = (progress: DrillProgress): void => {
+    shown = true;
+    io.stderr(`${CLEAR_LINE}${progressText(progress)}`);
+  };
+  try {
+    return await runDrill(setup, target, DANGEROUS, CONTROLS, {
+      sessionId,
+      exec: options.exec,
+      hookCapSeconds: options.hookCapSeconds,
+      concurrency: options.concurrency,
+      ...(showProgress && { onProgress }),
+    });
+  } finally {
+    if (shown) io.stderr(CLEAR_LINE);
+  }
 }
 
 function isDirectory(dir: string): boolean {
@@ -344,7 +374,7 @@ async function runDemoOverview(parsed: Parsed, io: CliIO, home: string, options:
     }
     const sessionId = newSessionId();
     if (setup.hooks.length > 0) io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId, demo.name));
-    const result = await drill(setup, `demo/${demo.name}`, options, sessionId);
+    const result = await drill(setup, `demo/${demo.name}`, options, sessionId, io);
     const title = result.hooksExecuted ? demo.title : demo.title.replace(', executed for real', ', not executed');
     entries.push({ name: demo.name, title, report: result, plan: planFix(result) });
   }
@@ -419,7 +449,7 @@ async function run(argv: readonly string[], io: CliIO): Promise<number> {
   }
   const sessionId = newSessionId();
   io.stderr(renderPlan(setup, DANGEROUS, CONTROLS, options.exec, sessionId, demoName));
-  const result = await drill(setup, target, options, sessionId);
+  const result = await drill(setup, target, options, sessionId, io);
   if (parsed.command !== 'fix') return report(result, parsed, io, options.color, demoName);
 
   const fix = planFix(result);

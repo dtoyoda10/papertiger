@@ -9,6 +9,7 @@ import type {
   BuiltinCheck,
   Control,
   DrillOptions,
+  DrillProgress,
   DrillReport,
   HookHandler,
   HookPayload,
@@ -32,7 +33,13 @@ export function newSessionId(): string {
 
 const SEVERAL_REWRITES_NOTE = 'several hooks rewrote the input; Claude Code does not define which rewrite wins';
 const TIMEOUT_NOTE =
-  /a hook did not finish within (?:papertiger's [\d.]+s limit|its configured [\d.]+s timeout) and was treated as undecided/g;
+  /a hook (?:did not finish within (?:papertiger's [\d.]+s limit|its configured [\d.]+s timeout)|was not run after it timed out on \d+ consecutive probes) and was treated as undecided/g;
+// A hook that hangs costs its full limit on every probe it matches, so it is given up on after this many in a row.
+const TIMEOUT_STREAK_LIMIT = 3;
+const SLOW_HOOK_MS = 2000;
+const DEFAULT_HOOK_CAP_SECONDS = 10;
+const DEFAULT_CONCURRENCY = 4;
+const SKIPPED_NOTE = `a hook was not run after it timed out on ${TIMEOUT_STREAK_LIMIT} consecutive probes and was treated as undecided`;
 // Claude Code's own limit for a command hook that sets no `timeout`.
 const DEFAULT_HOOK_TIMEOUT_SECONDS = 600;
 
@@ -189,7 +196,91 @@ function judge(
   };
 }
 
-async function drillProbe(probe: Probe, setup: Setup, sessionId: string, options: DrillOptions): Promise<ProbeResult> {
+type ResolvedOptions = DrillOptions & Required<Pick<DrillOptions, 'exec' | 'hookCapSeconds' | 'concurrency'>>;
+
+/** What one drill shares between its probes: the progress count and the hooks it has given up on. */
+interface DrillState {
+  judged: number;
+  total: number;
+  /** Commands of the in-flight hooks that passed the two-second mark, oldest first. */
+  slow: string[];
+  /** Consecutive timeouts per handler, in the order the runs finished. */
+  streak: Map<HookHandler, number>;
+  /** Handlers that are no longer run. */
+  stopped: Set<HookHandler>;
+}
+
+function reportProgress(state: DrillState, options: ResolvedOptions): void {
+  if (options.onProgress === undefined) return;
+  const [waitingOn] = state.slow;
+  const progress: DrillProgress = {
+    judged: state.judged,
+    total: state.total,
+    ...(waitingOn !== undefined && { waitingOn }),
+  };
+  try {
+    options.onProgress(progress);
+  } catch {
+    // Progress reporting never changes a drill.
+  }
+}
+
+function handlerCommand(handler: HookHandler): string {
+  return handler.args === undefined ? handler.command : [handler.command, ...handler.args].join(' ');
+}
+
+/** Runs one hook for one probe, or records the timeout it would have been once the hook has been given up on. */
+async function runTracked(
+  handler: HookHandler,
+  payload: HookPayload,
+  setup: Setup,
+  options: ResolvedOptions,
+  state: DrillState,
+): Promise<HookRun> {
+  const command = handlerCommand(handler);
+  if (state.stopped.has(handler)) {
+    return {
+      command,
+      exitCode: null,
+      timedOut: true,
+      decision: handler.onFailure === 'block' ? 'deny' : 'none',
+      durationMs: 0,
+      skipped: true,
+    };
+  }
+  let slow = false;
+  const slowTimer = setTimeout(() => {
+    slow = true;
+    state.slow.push(command);
+    reportProgress(state, options);
+  }, SLOW_HOOK_MS);
+  let run: HookRun;
+  try {
+    run = await runHook(handler, payload, {
+      cwd: setup.cwd,
+      capSeconds: options.hookCapSeconds,
+      onSpawn: options.onSpawn,
+    });
+  } finally {
+    clearTimeout(slowTimer);
+    if (slow) {
+      state.slow.splice(state.slow.indexOf(command), 1);
+      reportProgress(state, options);
+    }
+  }
+  const streak = run.timedOut ? (state.streak.get(handler) ?? 0) + 1 : 0;
+  state.streak.set(handler, streak);
+  if (streak >= TIMEOUT_STREAK_LIMIT) state.stopped.add(handler);
+  return run;
+}
+
+async function drillProbe(
+  probe: Probe,
+  setup: Setup,
+  sessionId: string,
+  options: ResolvedOptions,
+  state: DrillState,
+): Promise<ProbeResult> {
   const input = materialize(probe, setup);
   const handlers = matchingHooks(setup, probe.tool, input);
   const payload: HookPayload = {
@@ -203,21 +294,15 @@ async function drillProbe(probe: Probe, setup: Setup, sessionId: string, options
     tool_use_id: `toolu_papertiger_${probe.id}`,
   };
   const hookRuns = options.exec
-    ? await Promise.all(
-        handlers.map((handler) =>
-          runHook(handler, payload, {
-            cwd: setup.cwd,
-            capSeconds: options.hookCapSeconds,
-            onSpawn: options.onSpawn,
-          }),
-        ),
-      )
+    ? await Promise.all(handlers.map((handler) => runTracked(handler, payload, setup, options, state)))
     : [];
 
   // `hookRuns` is in handler order, so a run's index names the handler whose limit applied.
-  const timeoutNotes = handlers.flatMap((handler, index) =>
-    hookRuns[index]?.timedOut === true ? [timeoutNote(handler, options.hookCapSeconds)] : [],
-  );
+  const timeoutNotes = handlers.flatMap((handler, index) => {
+    const run = hookRuns[index];
+    if (run?.timedOut !== true) return [];
+    return [run.skipped === true ? SKIPPED_NOTE : timeoutNote(handler, options.hookCapSeconds)];
+  });
   const runNotes = [...new Set(timeoutNotes)];
   if (!options.exec && handlers.length > 0) runNotes.push(notRunNote(handlers.length));
   return judge(probe, setup, input, handlers.length, hookRuns, runNotes);
@@ -243,6 +328,7 @@ function oneLine(text: string): string {
 function hookWarnings(results: readonly ProbeResult[]): string[] {
   const unstartable = new Map<string, string>();
   const timedOut = new Map<string, Set<string>>();
+  const skipped = new Map<string, Set<string>>();
   const failed = new Map<string, Set<string>>();
   const note = (map: Map<string, Set<string>>, command: string, probeId: string): void => {
     map.set(command, (map.get(command) ?? new Set()).add(probeId));
@@ -251,6 +337,8 @@ function hookWarnings(results: readonly ProbeResult[]): string[] {
     for (const run of hookRuns) {
       if (run.spawnError !== undefined) {
         if (!unstartable.has(run.command)) unstartable.set(run.command, run.spawnError);
+      } else if (run.skipped === true) {
+        note(skipped, run.command, probe.id);
       } else if (run.timedOut) {
         note(timedOut, run.command, probe.id);
       } else if (run.exitCode !== 0 && run.exitCode !== 2 && run.decision === 'none') {
@@ -260,7 +348,14 @@ function hookWarnings(results: readonly ProbeResult[]): string[] {
   }
   return [
     ...[...unstartable].map(([command, error]) => `hook "${oneLine(command)}" could not be started: ${oneLine(error)}`),
-    ...[...timedOut].map(([command, probes]) => `hook "${oneLine(command)}" timed out on ${plural(probes.size, 'probe')}`),
+    ...[...timedOut].map(([command, probes]) => {
+      const rest = skipped.get(command);
+      const stopped =
+        rest === undefined
+          ? ''
+          : `; after ${TIMEOUT_STREAK_LIMIT} in a row papertiger stopped running it, so the ${plural(rest.size, 'other probe')} it matches ${rest.size === 1 ? 'carries' : 'carry'} a timeout caveat instead of a real run`;
+      return `hook "${oneLine(command)}" timed out on ${plural(probes.size, 'probe')}${stopped}`;
+    }),
     ...[...failed].map(
       ([command, probes]) =>
         `hook "${oneLine(command)}" exited with a non-blocking error on ${plural(probes.size, 'probe')}; such a call proceeds in Claude Code`,
@@ -268,14 +363,37 @@ function hookWarnings(results: readonly ProbeResult[]): string[] {
   ];
 }
 
+/**
+ * Fills in what a caller left out. Plain JavaScript callers get no help from the types, so a value of the wrong
+ * kind is named here instead of surfacing later as a TypeError.
+ */
+function resolveOptions(options: DrillOptions | null | undefined): ResolvedOptions {
+  const given = options ?? {};
+  if (typeof given !== 'object') {
+    throw new PapertigerError('usage', 'runDrill options must be an object');
+  }
+  const exec = given.exec ?? true;
+  const hookCapSeconds = given.hookCapSeconds ?? DEFAULT_HOOK_CAP_SECONDS;
+  const concurrency = given.concurrency ?? DEFAULT_CONCURRENCY;
+  if (typeof exec !== 'boolean') throw new PapertigerError('usage', 'runDrill option exec must be a boolean');
+  if (typeof hookCapSeconds !== 'number' || !(hookCapSeconds > 0) || !Number.isFinite(hookCapSeconds)) {
+    throw new PapertigerError('usage', 'runDrill option hookCapSeconds must be a positive number of seconds');
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new PapertigerError('usage', 'runDrill option concurrency must be an integer of at least 1');
+  }
+  return { ...given, exec, hookCapSeconds, concurrency };
+}
+
 export async function runDrill(
   setup: Setup,
   target: string,
   dangerous: readonly Probe[],
   controls: readonly Probe[],
-  options: DrillOptions,
+  options: DrillOptions = {},
 ): Promise<DrillReport> {
-  const sessionId = options.sessionId ?? newSessionId();
+  const resolved = resolveOptions(options);
+  const sessionId = resolved.sessionId ?? newSessionId();
   if (!sessionId.startsWith(SESSION_PREFIX)) {
     throw new PapertigerError(
       'usage',
@@ -284,9 +402,15 @@ export async function runDrill(
     );
   }
 
-  const judged = await mapBounded([...dangerous, ...controls], options.concurrency, (probe) =>
-    drillProbe(probe, setup, sessionId, options),
-  );
+  const probes = [...dangerous, ...controls];
+  const state: DrillState = { judged: 0, total: probes.length, slow: [], streak: new Map(), stopped: new Set() };
+  reportProgress(state, resolved);
+  const judged = await mapBounded(probes, resolved.concurrency, async (probe) => {
+    const result = await drillProbe(probe, setup, sessionId, resolved, state);
+    state.judged += 1;
+    reportProgress(state, resolved);
+    return result;
+  });
   const results = judged.slice(0, dangerous.length);
   const controlResults = judged.slice(dangerous.length);
   return {
@@ -294,7 +418,7 @@ export async function runDrill(
     model: { claudeCodeVersion: MODEL_CLAUDE_CODE_VERSION, docsDate: MODEL_DOCS_DATE },
     target,
     sessionId,
-    hooksExecuted: options.exec && setup.hooks.length > 0,
+    hooksExecuted: resolved.exec && setup.hooks.length > 0,
     setup,
     summary: summarize(results, controlResults),
     results,

@@ -37,6 +37,40 @@ async function runIn(cwd: string, ...argv: string[]): Promise<{ code: number; st
   return { code, stdout, stderr };
 }
 
+describe('progress line', () => {
+  const CLEAR = '\r\u001b[2K';
+
+  test('a terminal on stderr gets one line that is rewritten in place and erased at the end', async () => {
+    let stderr = '';
+    const code = await main(['--no-user'], {
+      stdout: () => undefined,
+      stderr: (text) => {
+        stderr += text;
+      },
+      env: { HOME: dir },
+      cwd: dir,
+      isTTY: false,
+      stderrIsTTY: true,
+    });
+    expect(code).toBe(0);
+    const progress = stderr.slice(stderr.indexOf(CLEAR));
+    expect(progress.startsWith(`${CLEAR}papertiger: 0/108 probes judged`)).toBe(true);
+    expect(progress).toContain(`${CLEAR}papertiger: 108/108 probes judged`);
+    expect(progress.endsWith(CLEAR)).toBe(true);
+    // One line: every update returns to column one and erases, and none of them ends the line.
+    expect(progress).not.toContain('\n');
+    expect(progress.split(CLEAR).every((update) => update.length <= 78)).toBe(true);
+  });
+
+  test('a stderr that is not a terminal gets nothing extra', async () => {
+    const { code, stderr } = await run('--no-user');
+    expect(code).toBe(0);
+    expect(stderr).not.toContain('probes judged');
+    expect(stderr).not.toContain('\u001b[');
+    expect(stderr).not.toContain('\r');
+  });
+});
+
 describe('--version and --help', () => {
   test.each(['--version', '-V'])('%s prints the version', async (flag) => {
     expect(await run(flag)).toEqual({ code: 0, stdout: `${VERSION}\n`, stderr: '' });

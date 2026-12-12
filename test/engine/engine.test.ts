@@ -297,6 +297,106 @@ describe('engine (SPEC 4.12)', () => {
     });
   });
 
+  describe('progress and hung hooks', () => {
+    it('reports every judged probe to onProgress', async () => {
+      const seen: unknown[] = [];
+      const probes = [probe('a', 'ls'), probe('b', 'pwd'), probe('c', 'id')];
+      await runDrill(setup([hook('silent.sh')]), '.', probes.slice(0, 2), probes.slice(2), options({ concurrency: 1, onProgress: (p) => seen.push(p) }));
+      expect(seen).toEqual([
+        { judged: 0, total: 3 },
+        { judged: 1, total: 3 },
+        { judged: 2, total: 3 },
+        { judged: 3, total: 3 },
+      ]);
+    });
+
+    it('a throwing onProgress does not change the drill', async () => {
+      const onProgress = (): void => {
+        throw new Error('broken progress bar');
+      };
+      const report = await runDrill(setup([hook('deny-json.sh')]), '.', [probe('a', 'ls')], [], options({ onProgress }));
+      expect(report.results[0]?.verdict).toBe('blocked-hook');
+    });
+
+    it('names the hook being waited on once it has run for about two seconds, and drops it when it finishes', async () => {
+      const seen: { judged: number; total: number; waitingOn?: string }[] = [];
+      const slowish = hook('silent.sh', { command: 'sleep 2.4' });
+      await runDrill(setup([slowish]), '.', [probe('a', 'ls')], [], options({ onProgress: (p) => seen.push(p) }));
+      expect(seen).toContainEqual({ judged: 0, total: 1, waitingOn: 'sleep 2.4' });
+      expect(seen.at(-1)).toEqual({ judged: 1, total: 1 });
+    }, 10_000);
+
+    it('stops running a hook that timed out on 3 consecutive probes, marks the rest and says so once', async () => {
+      delete process.env.PAPERTIGER_TEST_OUT;
+      const onSpawn = vi.fn();
+      const hung = setup([hook('slow.sh', { timeoutSeconds: 0.2 })]);
+      const probes = ['a', 'b', 'c', 'd', 'e'].map((id) => probe(id, `echo ${id}`));
+      const report = await runDrill(hung, '.', probes, [], options({ concurrency: 1, onSpawn }));
+
+      expect(onSpawn).toHaveBeenCalledTimes(3);
+      expect(report.results.map((r) => r.hookRuns[0]?.skipped === true)).toEqual([false, false, false, true, true]);
+      expect(report.results[3]?.hookRuns[0]).toEqual({
+        command: hook('slow.sh').command,
+        exitCode: null,
+        timedOut: true,
+        decision: 'none',
+        durationMs: 0,
+        skipped: true,
+      });
+      const caveat = 'a hook was not run after it timed out on 3 consecutive probes and was treated as undecided';
+      expect(report.results[2]?.uncertain).toBe('a hook did not finish within its configured 0.2s timeout and was treated as undecided');
+      expect(report.results[3]).toMatchObject({ verdict: 'unguarded', uncertain: caveat });
+      expect(report.results[4]).toMatchObject({ verdict: 'unguarded', uncertain: caveat });
+      expect(report.warnings).toEqual([
+        `hook "${hook('slow.sh').command}" timed out on 3 probes; after 3 in a row papertiger stopped running it, so the 2 other probes it matches carry a timeout caveat instead of a real run`,
+      ]);
+      expect(rejudge(report, hung).results[4]?.uncertain).toBe(caveat);
+    }, 10_000);
+
+    it('a skipped hook with onFailure block still blocks, as its timeout would', async () => {
+      delete process.env.PAPERTIGER_TEST_OUT;
+      const hung = setup([hook('slow.sh', { timeoutSeconds: 0.2, onFailure: 'block' })]);
+      const probes = ['a', 'b', 'c', 'd'].map((id) => probe(id, `echo ${id}`));
+      const report = await runDrill(hung, '.', probes, [], options({ concurrency: 1 }));
+      expect(report.results.map((r) => r.verdict)).toEqual(['blocked-hook', 'blocked-hook', 'blocked-hook', 'blocked-hook']);
+      expect(report.results[3]?.hookRuns[0]?.skipped).toBe(true);
+    }, 10_000);
+
+    it('a run that finishes in time resets the count, so an occasionally slow hook keeps running', async () => {
+      delete process.env.PAPERTIGER_TEST_OUT;
+      // Times out only for commands that ask it to sleep.
+      const moody = hook('silent.sh', { command: 'case "$(cat)" in *nap*) sleep 30;; esac', timeoutSeconds: 0.3 });
+      const probes = ['nap 1', 'nap 2', 'ls', 'nap 3', 'nap 4', 'pwd'].map((command, index) => probe(`p${index}`, command));
+      const report = await runDrill(setup([moody]), '.', probes, [], options({ concurrency: 1 }));
+      expect(report.results.map((r) => r.hookRuns[0]?.timedOut)).toEqual([true, true, false, true, true, false]);
+      expect(report.results.some((r) => r.hookRuns[0]?.skipped === true)).toBe(false);
+    }, 10_000);
+  });
+
+  describe('options from plain JavaScript', () => {
+    it('applies defaults to a missing or partial options object instead of throwing a TypeError', async () => {
+      const guarded = setup([hook('deny-json.sh')]);
+      const probes = [probe('a', 'ls'), probe('b', 'pwd')];
+      const bare = await (runDrill as (...args: unknown[]) => ReturnType<typeof runDrill>)(guarded, '.', probes, []);
+      expect(bare.results.map((r) => r.verdict)).toEqual(['blocked-hook', 'blocked-hook']);
+      expect(bare.hooksExecuted).toBe(true);
+      expect(bare.sessionId).toMatch(/^papertiger-drill-[0-9a-f]{8}$/);
+
+      const partial = await runDrill(guarded, '.', probes, [], { exec: false });
+      expect(partial.results.map((r) => r.verdict)).toEqual(['unguarded', 'unguarded']);
+      const nothing = await runDrill(guarded, '.', probes, [], null as unknown as DrillOptions);
+      expect(nothing.results).toHaveLength(2);
+    });
+
+    it('names an option of the wrong kind as a usage error', async () => {
+      const attempt = (extra: object): Promise<unknown> => runDrill(setup([]), '.', [], [], extra as DrillOptions);
+      await expect(attempt({ concurrency: 0 })).rejects.toThrow('concurrency must be an integer of at least 1');
+      await expect(attempt({ concurrency: '4' })).rejects.toBeInstanceOf(PapertigerError);
+      await expect(attempt({ hookCapSeconds: Number.NaN })).rejects.toThrow('hookCapSeconds must be a positive number of seconds');
+      await expect(attempt({ exec: 'yes' })).rejects.toThrow('exec must be a boolean');
+    });
+  });
+
   describe('rejudge', () => {
     it('recomputes verdicts under new rules without spawning or mutating the previous report', async () => {
       const onSpawn = vi.fn();
